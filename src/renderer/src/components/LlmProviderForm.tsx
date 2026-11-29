@@ -10,6 +10,7 @@ const MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
 /** Any OpenAI-compatible server works: these only save the user from looking up the address */
 const PRESETS: { id: string; label: string; baseUrl: string }[] = [
   { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+  { id: 'opencode-go', label: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go/openai/v1' },
   { id: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1' },
   { id: 'google', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },

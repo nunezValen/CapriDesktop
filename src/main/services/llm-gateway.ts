@@ -10,9 +10,11 @@ import { getCloudRequestStatus, trackedCloudFetch, type CloudRequestStatus } fro
  */
 
 import { app, safeStorage } from 'electron'
+import { randomUUID } from 'node:crypto'
 import * as fs from 'fs'
 import * as path from 'path'
 import { scriptPath } from './app-paths'
+import { openCodeSession } from './opencode-cli'
 import { aiAppStatus, closeAiAppSessions, isAiAppId, runAiApp, warmAiApp, type AiAppId } from './ai-apps'
 import { personalize } from './user-profile'
 import { DEFAULT_SYSTEM_PROMPT, getSystemPromptPersona } from './system-prompt-store'
@@ -23,6 +25,7 @@ export type LlmProvider = 'local' | 'cloud' | 'app'
 export type LlmErrorCode = 'auth' | 'quota' | 'model' | 'network' | 'insecure' | 'other'
 
 export interface LlmPublicSettings {
+  codingModel?: string
   provider: LlmProvider
   preset: string
   baseUrl: string
@@ -33,6 +36,8 @@ export interface LlmPublicSettings {
 }
 
 export interface LlmSettingsUpdate {
+  /** Empty keeps the existing Capri editor backend. Otherwise use OpenCode. */
+  codingModel?: string
   provider?: LlmProvider
   preset?: string
   baseUrl?: string
@@ -43,6 +48,8 @@ export interface LlmSettingsUpdate {
 }
 
 interface StoredSettings {
+  goConversation?: string
+  codingModel?: string
   localModel?: string
   provider: LlmProvider
   preset: string
@@ -88,6 +95,18 @@ function savedKey(): string {
 
 function normalizeBase(url: string): string {
   return url.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '')
+}
+
+const GO_BASE = 'https://opencode.ai/inference/go/openai/v1'
+const isGo = (base: string): boolean => base === GO_BASE || base === 'https://opencode.ai/inference/go/v1'
+
+export function resetGoConversation(): void {
+  if (load().goConversation) persist({ ...load(), goConversation: randomUUID() })
+}
+
+function goConversation(): string {
+  if (!load().goConversation) persist({ ...load(), goConversation: randomUUID() })
+  return load().goConversation!
 }
 
 function parseHttpUrl(url: string): URL | null {
@@ -143,12 +162,21 @@ export function cloudVisionModel(): string {
 
 export function getLlmSettings(): LlmPublicSettings {
   const { provider, preset, baseUrl, model, encryptedKey } = load()
-  return { provider, preset, baseUrl, model, visionModel:cloudVisionModel(), hasKey: !!encryptedKey, lastRequest:getCloudRequestStatus() }
+  return { provider, preset, baseUrl, model, codingModel: load().codingModel, visionModel:cloudVisionModel(), hasKey: !!encryptedKey, lastRequest:getCloudRequestStatus() }
 }
 
 export function setLlmSettings(update: LlmSettingsUpdate): { success: boolean; error?: string; settings: LlmPublicSettings } {
   const current = load()
   const next: StoredSettings = { ...current }
+  if (typeof update.codingModel === 'string') {
+    const model = update.codingModel.trim()
+    if (model && !/^[\w.-]+\/[\w./:#-]+$/.test(model)) return { success: false, error: 'missing-model', settings: getLlmSettings() }
+    next.codingModel = model
+    if (Object.keys(update).length === 1) {
+      persist(next)
+      return { success: true, settings: getLlmSettings() }
+    }
+  }
   if (update.provider === 'local' || update.provider === 'cloud' || update.provider === 'app') next.provider = update.provider
   if (typeof update.preset === 'string') next.preset = update.preset
   if (typeof update.model === 'string') next.model = update.model.trim()
@@ -157,12 +185,13 @@ export function setLlmSettings(update: LlmSettingsUpdate): { success: boolean; e
   // An AI app keeps no address or key of its own: the cloud ones stay saved for when the user goes back
   if (next.provider === 'app') {
     if (!isAiAppId(next.preset)) return { success: false, error: 'missing-model', settings: getLlmSettings() }
-    persist({ ...current, provider: next.provider, preset: next.preset, model: next.model })
+    persist({ ...current, provider: next.provider, preset: next.preset, model: next.model, codingModel: next.codingModel })
     // The app opens now and stays open: the first question doesn't wait for it to start
     warmAiApp(next.preset, next.model)
     return { success: true, settings: getLlmSettings() }
   }
   if (typeof update.baseUrl === 'string') next.baseUrl = normalizeBase(update.baseUrl)
+  if (next.provider === 'cloud' && next.preset === 'opencode-go') next.baseUrl = GO_BASE
 
   if (next.provider === 'cloud') {
     if (!parseHttpUrl(next.baseUrl)) return { success: false, error: 'invalid-url', settings: getLlmSettings() }
@@ -212,9 +241,13 @@ function keyFor(baseUrl: string, typedKey?: string): string {
   return sameOrigin(load().baseUrl, baseUrl) ? savedKey() : ''
 }
 
-function authHeaders(key: string): Record<string, string> {
+function authHeaders(key: string, baseUrl?: string, seed?: string): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (key) headers.Authorization = `Bearer ${key}`
+  if (baseUrl && isGo(baseUrl)) {
+    headers['User-Agent'] = `CapriDesktop/${app.getVersion()}`
+    if (seed) headers['x-opencode-session'] = openCodeSession(seed)
+  }
   return headers
 }
 
@@ -232,7 +265,7 @@ export async function listCloudModels(baseUrlRaw: string, typedKey?: string): Pr
   const key = keyFor(baseUrl, typedKey)
   if (keyWouldLeakInClear(baseUrl, key)) return { ok: false, models: [], error: 'insecure' }
   try {
-    const res = await fetch(`${baseUrl}/models`, { headers: authHeaders(key), signal: AbortSignal.timeout(15000) })
+    const res = await fetch(`${isGo(baseUrl) ? 'https://opencode.ai/inference/go/v1' : baseUrl}/models`, { headers: authHeaders(key, baseUrl), signal: AbortSignal.timeout(15000) })
     if (!res.ok) return { ok: false, models: [], error: classify(res.status) }
     const data = (await res.json()) as { data?: { id?: string }[]; models?: { id?: string; name?: string }[] }
     const models = (data.data || data.models || [])
@@ -257,7 +290,7 @@ export async function testCloudConnection(baseUrlRaw: string, model: string, typ
       baseUrl,
       key,
       { model, messages: [{ role: 'user', content: 'Reply with: ok' }], max_tokens: 16 },
-      AbortSignal.timeout(30000)
+      AbortSignal.timeout(30000), randomUUID()
     )
     return res.ok ? { ok: true } : { ok: false, error: classify(res.status) }
   } catch {
@@ -311,15 +344,18 @@ async function appChat(app: AiAppId, model: string, payload: Body, signal?: Abor
   }
 }
 
-async function postChatApi(baseUrl: string, key: string, payload: Body, signal?: AbortSignal | null): Promise<Response> {
+async function postChatApi(baseUrl: string, key: string, payload: Body, signal?: AbortSignal | null, seed?: string): Promise<Response> {
+  const go = isGo(baseUrl)
+  const headers = authHeaders(key, baseUrl, go ? seed ?? goConversation() : undefined)
   const route = `${baseUrl}|${String(payload.model ?? '')}`
   const refused = refusedParams.get(route)
   let body: Body = { ...payload }
   if (refused) for (const param of refused) delete body[param]
   for (let attempt = 0; ; attempt++) {
-    const res = await trackedCloudFetch(`${baseUrl}/chat/completions`, {
+    const res = await trackedCloudFetch(`${go ? GO_BASE : baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: authHeaders(key),
+      headers,
+      ...(go ? { redirect: 'error' as const } : {}),
       body: JSON.stringify(body),
       signal: signal || undefined
     }, String(body.model || ''))
@@ -571,7 +607,7 @@ export async function describeCloudImage(base64: string, prompt: string, signal?
     {role:'user',content:[{type:'text',text:prompt},{type:'image_url',image_url:{url:imageUrl(base64)}}]},
   ]}
   if (model === NVIDIA_VISION_MODEL) payload.reasoning_budget=0
-  const response=await trackedCloudFetch(`${baseUrl}/chat/completions`,{method:'POST',headers:authHeaders(key),body:JSON.stringify(payload),signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000)},model)
+  const response=await postChatApi(baseUrl,key,payload,signal ? AbortSignal.any([signal,AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000),randomUUID())
   if (!response.ok) {
     if (response.status===401 || response.status===403) throw new Error('Cloud vision access was denied. Check the API key and access to the selected vision model.')
     if ([404,410].includes(response.status)) throw new Error('The selected cloud vision model is unavailable. Choose another Vision model in Model and API settings.')
