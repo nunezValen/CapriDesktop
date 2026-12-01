@@ -308,6 +308,7 @@ export const CodeEditorView: React.FC = () => {
   useEffect(() => {
     if (!window.api?.agent?.onEvent) return
     const unsub = window.api.agent.onEvent((event) => {
+      if (event.source !== 'editor') return
       if (event.type === 'assistant.delta') {
         const text = event.text || ''
         setMessages((prev) => {
@@ -315,6 +316,8 @@ export const CodeEditorView: React.FC = () => {
           if (last && last.role === 'assistant') return [...prev.slice(0, -1), { ...last, content: last.content + text }]
           return [...prev, { id: `ai-${Date.now()}`, role: 'assistant', content: text }]
         })
+      } else if (event.type === 'session.error') {
+        setMessages(prev => [...prev, { id: `error-${Date.now()}`, role: 'assistant', content: event.error || 'Coding session failed.' }])
       } else if (event.type === 'session.finished' && document.hasFocus()) {
         setMessages((current) => {
           const last = current[current.length - 1]

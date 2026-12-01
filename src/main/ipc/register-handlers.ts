@@ -5,6 +5,7 @@ import { setLocalAIEnabled } from '../services/local-ai-policy'
 import { getStorageRoot } from '../services/storage-location'
 import { scriptPlayer } from '../services/script/script-player'
 import { getLlmSettings, listCloudModels, setLlmSettings, testCloudConnection, type LlmSettingsUpdate } from '../services/llm-gateway'
+import { testOpenCode } from '../services/opencode-cli'
 import { setupService, SetupStep } from '../services/setup-service'
 import { supporterReaction, warmSupporterModel } from '../services/supporter-reaction'
 import * as os from 'os'
@@ -438,7 +439,7 @@ export function registerIpcHandlers(): void {
     IPC_CHANNELS.AGENT_SEND_PROMPT,
     async (_event, payload: { prompt: string; projectPath: string; mode?: any; source?: 'pet' | 'editor' }) => {
       // No workspace picked yet: work from the user's home folder
-      await agentManager.sendPrompt(payload.prompt, payload.projectPath || os.homedir(), payload.mode, payload.source)
+      await agentManager.sendPrompt(payload.prompt, payload.projectPath, payload.mode, payload.source)
       return true
     }
   )
@@ -707,6 +708,7 @@ export function registerIpcHandlers(): void {
   // The user's AI apps, as her model
   ipcMain.handle(IPC_CHANNELS.AI_APPS_LIST, () => listAiApps())
   ipcMain.handle(IPC_CHANNELS.AI_APPS_TEST, (_event, app: string, model: string) =>
+    app === 'opencode' ? testOpenCode(model) :
     isAiAppId(app) ? testAiApp(app, String(model || '')) : { ok: false, error: 'other' }
   )
 

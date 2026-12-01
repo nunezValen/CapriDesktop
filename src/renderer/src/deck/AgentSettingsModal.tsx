@@ -27,6 +27,11 @@ export const AgentSettingsModal: React.FC<AgentSettingsModalProps> = ({ isOpen, 
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState('')
   const formRef = useRef<LlmProviderFormHandle>(null)
+  const [codingModel, setCodingModel] = useState('')
+  const [codingStatus, setCodingStatus] = useState('')
+  useEffect(() => {
+    if (isOpen) void window.api.agent.getLlmSettings().then(s => setCodingModel(s.codingModel || '')).catch(() => {})
+  }, [isOpen])
   // System prompt editor states, `savedPrompt` is what is stored now, `promptText` is what is being edited.
   const [promptText, setPromptText] = useState('')
   const [savedPrompt, setSavedPrompt] = useState('')
@@ -175,6 +180,26 @@ export const AgentSettingsModal: React.FC<AgentSettingsModalProps> = ({ isOpen, 
               setFeedback('')
             }}
           />
+          <section className="space-y-2">
+            <label className="block">Dev Deck coding model (OpenCode v2)
+              <input className="cp-input w-full px-3 py-2" value={codingModel} onChange={e => setCodingModel(e.target.value)} placeholder="opencode-go/kimi-k3" />
+            </label>
+            <p className="text-sm">Connect Go in OpenCode first. Leave this blank to keep Capri’s existing editor backend. This does not change companion chat.</p>
+            <button type="button" className="cp-btn-ghost px-3 py-2" onClick={async () => {
+              try {
+                const result = await window.api.agent.setLlmSettings({ codingModel })
+                setCodingStatus(result.success ? 'Coding settings saved.' : 'Enter a provider/model ID.')
+              } catch { setCodingStatus('Could not save coding settings.') }
+            }}>Save coding model</button>
+            <button type="button" className="cp-btn-ghost px-3 py-2" onClick={async () => {
+              setCodingStatus('Testing OpenCode…')
+              try {
+                const result = await window.api.agent.testAiApp('opencode', codingModel.trim())
+                setCodingStatus(result.ok ? 'OpenCode connection works.' : result.detail || 'OpenCode test failed.')
+              } catch { setCodingStatus('OpenCode test failed.') }
+            }}>Test connection</button>
+            <span role="status">{codingStatus}</span>
+          </section>
 
           {provider === 'local' && engine === 'ollama' && (
             <div className="space-y-3">

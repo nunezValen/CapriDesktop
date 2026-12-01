@@ -1,7 +1,10 @@
 import os from 'os'
+import { realpath, stat } from 'node:fs/promises'
+import { parse } from 'node:path'
+import { runOpenCodeTurn } from '../services/opencode-cli'
 import { app } from 'electron'
 import { scriptPlayer } from '../services/script/script-player'
-import { getLlmSettings, getLocalModel, isCloudMode, setLocalModel } from '../services/llm-gateway'
+import { getLlmSettings, getLocalModel, isCloudMode, resetGoConversation, setLocalModel } from '../services/llm-gateway'
 import { personalize } from '../services/user-profile'
 import { consciousnessService } from '../services/consciousness-service'
 import { localizeLine } from '../../shared/lines'
@@ -40,6 +43,7 @@ export class AgentManager extends EventEmitter {
   private devTaskStartedAt = 0
   private devTaskErrored = false
   private devTaskCancelled = false
+  private openCodeRun?: AbortController
 
   private config: AgentConfigPayload = {
     mode: 'capri-local',
@@ -271,6 +275,7 @@ export class AgentManager extends EventEmitter {
   }
 
   public clearHistory(startup = false): void {
+    if (!startup) resetGoConversation()
     this.capriLocal.clearHistory(startup)
   }
 
@@ -298,6 +303,9 @@ export class AgentManager extends EventEmitter {
     // that task: otherwise its end was treated as a desktop answer, the result opened right
     // away and the "sleepy head" wake-up never happened
     const isDevTask = source === 'editor'
+    if (this.openCodeRun) return
+    const codingModel = isDevTask ? getLlmSettings().codingModel : undefined
+    if (codingModel && this.isRunning) return
     if (isDevTask) {
       this.devTaskRunning = true
       this.devTaskStartedAt = Date.now()
@@ -307,6 +315,26 @@ export class AgentManager extends EventEmitter {
     if (isDevTask || !this.devTaskRunning) this.activePromptSource = source
     this.isRunning = true
     try {
+      if (codingModel) {
+        const controller = new AbortController()
+        this.openCodeRun = controller
+        const emit = (event: AgentEventPayload) => this.handleAgentEvent({ ...event, timestamp: Date.now() })
+        emit({ type: 'session.started' })
+        try {
+          const cwd = projectPath ? await realpath(projectPath).catch(() => '') : ''
+          if (!cwd || cwd === parse(cwd).root || cwd === await realpath(os.homedir()) || !(await stat(cwd)).isDirectory()) {
+            throw new Error('Open a project folder before starting OpenCode.')
+          }
+          await runOpenCodeTurn({ cwd, model: codingModel, seed: JSON.stringify([app.getPath('userData'), cwd, codingModel]), prompt, signal: controller.signal, emit })
+          emit({ type: 'session.finished' })
+        } catch (error) {
+          emit({ type: 'session.error', error: controller.signal.aborted ? 'OpenCode cancelled.' : (error instanceof Error ? error.message : 'OpenCode failed.') })
+        } finally {
+          this.openCodeRun = undefined
+        }
+        return
+      }
+      projectPath ||= os.homedir()
       await this.capriLocal.runPrompt(prompt, projectPath, {
         provider: 'local-llm',
         endpoint: this.config.endpoint,
@@ -337,6 +365,7 @@ export class AgentManager extends EventEmitter {
   public cancel(): void {
     this.isRunning = false
     if (this.devTaskRunning) this.devTaskCancelled = true
+    this.openCodeRun?.abort()
     this.capriLocal.cancel()
     this.setCompanionState('idle')
     this.setCompanionSpeech('Session cancelled, choomba.', 3000)
