@@ -1,0 +1,70 @@
+# Codemagic (codemagic.io) build of an UNSIGNED iPhone .ipa of Capri Mobile, from capri-mobile/
+# (Capri Mobile with this fork's iPhone changes; upstream: github.com/nunezValen/CapriMobile). Sign and install it yourself with Sideloadly or AltStore and
+# your Apple ID (free accounts: the app stops opening after 7 days and has to be re-signed).
+# Start it by hand from the Codemagic dashboard: "Start new build" > workflow "Capri Mobile iOS".
+workflows:
+  capri-mobile-ios:
+    name: Capri Mobile iOS (unsigned .ipa)
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: latest
+      node: 22
+      cocoapods: default
+    scripts:
+      - name: Check for Xcode 27 or later
+        script: |
+          xcodebuild -version
+          MAJOR=$(xcodebuild -version | awk 'NR==1{split($2,v,"."); print v[1]}')
+          if [ "$MAJOR" -lt 27 ]; then
+            echo "Capri Mobile (Expo SDK 58) needs Xcode 27; this machine has Xcode $MAJOR."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        script: |
+          cd "$CM_BUILD_DIR/capri-mobile"
+          npm ci --no-audit --no-fund
+
+      - name: Generate the iOS project
+        script: |
+          cd "$CM_BUILD_DIR/capri-mobile"
+          CI=1 npx expo prebuild --platform ios --clean
+
+      - name: Build (no code signing)
+        script: |
+          cd "$CM_BUILD_DIR/capri-mobile/ios"
+          WORKSPACE=$(ls -d *.xcworkspace | head -1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building $WORKSPACE, scheme $SCHEME"
+          mkdir -p "$CM_BUILD_DIR/out"
+          if ! xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build > "$CM_BUILD_DIR/out/xcodebuild.log" 2>&1; then
+            grep -n -B3 -A12 -E "error:|failed with|Command .* failed|fatal" "$CM_BUILD_DIR/out/xcodebuild.log" | head -400
+            tail -150 "$CM_BUILD_DIR/out/xcodebuild.log"
+            exit 1
+          fi
+          tail -40 "$CM_BUILD_DIR/out/xcodebuild.log"
+
+      - name: Package the .ipa
+        script: |
+          cd "$CM_BUILD_DIR"
+          APP=$(ls -d capri-mobile/ios/build/Build/Products/Release-iphoneos/*.app | head -1)
+          VERSION=$(node -p "require('./capri-mobile/app.json').expo.version")
+          rm -rf pkg && mkdir -p pkg/Payload
+          cp -R "$APP" pkg/Payload/
+          (cd pkg && zip -qry "$CM_BUILD_DIR/out/CapriMobile-${VERSION}-ios-unsigned.ipa" Payload)
+          ls -lh out
+
+    artifacts:
+      - out/*.ipa
+      - out/xcodebuild.log
