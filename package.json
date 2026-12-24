@@ -27,7 +27,7 @@
     "test:mod-installer": "node --test scripts/test-mod-installer.mjs",
     "test:release-lookup": "node --test scripts/test-release-lookup.mjs",
     "test:gpu-budget": "node --test scripts/test-gpu-budget.mjs",
-    "test:character-mod": "node --test scripts/test-character-mod.mjs",
+    "test:character-mod": "node --test scripts/test-character-mod.mjs scripts/test-mod-service.mjs",
     "start": "electron-vite preview",
     "dev": "electron-vite dev",
     "build": "electron-vite build",

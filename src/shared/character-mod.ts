@@ -148,6 +148,7 @@ export interface ModVoicePreset {
     design_description?: string
     model_size?: string
     clone_reference_text?: string
+    clone_xvector_only?: boolean
     /** Optional base64 data URL (audio/wav or audio/mpeg) for Qwen3-TTS voice cloning */
     clone_reference_audio_data?: string
   }
@@ -372,6 +373,11 @@ const SUSPICIOUS_PROMPT_PATTERNS = [
   /\bignore\s+(?:all\s+)?previous\s+instructions\b[^.\n]{0,100}\b(?:run|execute|download|powershell|cmd|shell)\b/i
 ]
 
+/** The sprite shown as the preview of a mod that has no image of its own for it */
+export function defaultPreview(sprites: Partial<Record<SpriteSlot, string>>): string | undefined {
+  return sprites.standing || sprites.idle || sprites.happy || Object.values(sprites)[0]
+}
+
 export function hasSuspiciousPromptInjection(prompt: string): boolean {
   return SUSPICIOUS_PROMPT_PATTERNS.some((re) => re.test(prompt))
 }
@@ -396,7 +402,7 @@ export function validateModPackage(raw: unknown): { ok: true; mod: CharacterModM
     }
   }
 
-  const preview = isSafeMediaDataUrl(obj.preview) ? obj.preview : sprites.standing || sprites.idle || sprites.happy || Object.values(sprites)[0]
+  const preview = isSafeMediaDataUrl(obj.preview) && obj.preview !== defaultPreview(sprites) ? obj.preview : undefined
 
   const wakeWords = Array.isArray(obj.wakeWords)
     ? obj.wakeWords
@@ -449,6 +455,7 @@ export function validateModPackage(raw: unknown): { ok: true; mod: CharacterModM
       if (typeof q.design_description === 'string' && q.design_description.trim()) cq.design_description = q.design_description.trim().slice(0, 600)
       if (typeof q.model_size === 'string' && q.model_size.trim()) cq.model_size = q.model_size.trim().slice(0, 16)
       if (typeof q.clone_reference_text === 'string' && q.clone_reference_text.trim()) cq.clone_reference_text = q.clone_reference_text.trim().slice(0, 600)
+      if (typeof q.clone_xvector_only === 'boolean') cq.clone_xvector_only = q.clone_xvector_only
       if (isSafeAudioDataUrl(q.clone_reference_audio_data)) cq.clone_reference_audio_data = q.clone_reference_audio_data
       if (Object.keys(cq).length) cleanVoice.qwen3_tts = cq
     }
