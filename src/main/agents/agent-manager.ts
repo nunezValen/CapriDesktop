@@ -23,6 +23,7 @@ import { capriCraftService } from '../services/minecraft/capri-craft-service'
 import { fortniteBot } from '../services/fortnite/fortnite-bot'
 import { startFortniteDevRoute } from '../services/fortnite/fortnite-dev'
 import { companionService } from '../services/minecraft/companion-service'
+import { toolSecurity } from '../services/tool-security'
 
 /** Dev Mode tasks shorter than this finish quietly instead of popping Capri up with the wake-up line */
 const DEV_WAKEUP_MIN_MS = 20000
@@ -331,12 +332,15 @@ export class AgentManager extends EventEmitter {
     }
   }
 
-  /** Kept for the IPC contract: Capri's local agent never asks for tool permissions */
-  public respondPermission(_requestId: string, _approved: boolean): void {}
+  /** Resolves a pending Human-in-the-Loop confirmation request for a dangerous tool */
+  public respondPermission(requestId: string, approved: boolean): void {
+    toolSecurity.resolveConfirmation(requestId, approved === true)
+  }
 
   public cancel(): void {
     this.isRunning = false
     if (this.devTaskRunning) this.devTaskCancelled = true
+    toolSecurity.cancelAllPending()
     this.capriLocal.cancel()
     this.setCompanionState('idle')
     this.setCompanionSpeech('Session cancelled, choomba.', 3000)

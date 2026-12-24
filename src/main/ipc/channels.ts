@@ -257,8 +257,20 @@ export const IPC_CHANNELS = {
   MODS_PICK_SPRITE: 'mods:pickSprite',
   MODS_EXPORT: 'mods:export',
   MODS_IMPORT: 'mods:import',
+  MODS_INSPECT_IMPORT: 'mods:inspectImport',
+  MODS_CONFIRM_IMPORT: 'mods:confirmImport',
+  MODS_CANCEL_IMPORT: 'mods:cancelImport',
+  MODS_SET_PERMISSIONS: 'mods:setPermissions',
   MODS_CAPTURE_VOICE: 'mods:captureVoice',
-  MODS_CHANGED: 'mods:changed'
+  MODS_CHANGED: 'mods:changed',
+
+  // Runtime tool security & Human-in-the-Loop confirmation
+  SECURITY_GET_SETTINGS: 'security:getSettings',
+  SECURITY_SET_AUTO_APPROVE: 'security:setAutoApprove',
+  TOOL_CONFIRM_REQUEST: 'security:toolConfirmRequest',
+  TOOL_CONFIRM_RESPONSE: 'security:toolConfirmResponse',
+  TOOL_CONFIRM_CLEARED: 'security:toolConfirmCleared',
+  TOOL_CONFIRM_GET_PENDING: 'security:toolConfirmGetPending'
 } as const
 
 export type CompanionEmotionState =

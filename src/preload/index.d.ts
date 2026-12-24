@@ -13,7 +13,8 @@ import type { QwenTtsConfig } from '../shared/qwen-tts'
 import type { GpuBudget, QwenTtsSize, TtsProviderId } from '../shared/gpu-budget'
 import type { BugReportResult, LogLine } from '../shared/logs'
 import type { BackupResult, ModInstallResult } from '../shared/backup'
-import type { ModVoicePreset, ModsStatePayload, ResolvedCharacterMod } from '../shared/character-mod'
+import type { ModImportPreview, ModVoicePreset, ModsStatePayload, ResolvedCharacterMod } from '../shared/character-mod'
+import type { ToolConfirmationRequest, ToolSecuritySettings } from '../shared/tool-security'
 import type { PhoneLinkStatus } from '../shared/phone-link-status'
 import type { HotkeyAction, HotkeyProblem, Hotkeys } from '../shared/hotkeys'
 import {
@@ -347,8 +348,20 @@ export interface IElectronAPI {
     pickSprite: () => Promise<{ canceled: boolean; dataUrl?: string; name?: string; error?: string }>
     export: (id: string) => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>
     import: () => Promise<{ ok: boolean; mod?: ResolvedCharacterMod; state?: ModsStatePayload; canceled?: boolean; error?: string }>
+    inspectImport: () => Promise<{ ok: boolean; preview?: ModImportPreview; canceled?: boolean; error?: string }>
+    confirmImport: (stagingToken: string, activate?: boolean) => Promise<{ ok: boolean; mod?: ResolvedCharacterMod; state?: ModsStatePayload; error?: string }>
+    cancelImport: (stagingToken: string) => Promise<boolean>
+    setPermissions: (id: string, allowSystemTools: boolean) => Promise<ModsStatePayload>
     captureVoice: () => Promise<ModVoicePreset>
     onChanged: (callback: (state: ModsStatePayload) => void) => () => void
+  }
+  security: {
+    getSettings: () => Promise<ToolSecuritySettings>
+    setAutoApproveWithoutMod: (enabled: boolean) => Promise<ModsStatePayload>
+    getPendingToolConfirm: () => Promise<ToolConfirmationRequest | null>
+    respondToolConfirm: (requestId: string, approved: boolean) => Promise<boolean>
+    onToolConfirmRequest: (callback: (req: ToolConfirmationRequest) => void) => () => void
+    onToolConfirmCleared: (callback: (payload: { requestId: string }) => void) => () => void
   }
 }
 

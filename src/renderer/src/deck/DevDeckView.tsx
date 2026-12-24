@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { CapriCommandCenter } from './CapriCommandCenter'
 import { CodeEditorView } from './CodeEditorView'
 import { SettingsHub, type SettingsTab } from './SettingsHub'
+import { ToolConfirmationModal } from './ToolConfirmationModal'
 import { useCompanionStore } from '../stores/useCompanionStore'
 import { useAgentStore } from '../stores/useAgentStore'
 import { useActiveMod } from '../utils/modTheme'
@@ -315,6 +316,9 @@ export const DevDeckView: React.FC = () => {
         isMac={isMac}
         onSaved={() => setSettingsRevision((value) => value + 1)}
       />
+
+      {/* Mandatory Human-in-the-Loop confirmation modal for dangerous system/file tools */}
+      <ToolConfirmationModal />
     </div>
   )
 }

@@ -37,6 +37,8 @@ import { askWhereAppIs, openInstalledApp, protocolIsRegistered } from '../../ser
 import { launchRiotProduct, riotProductFor, RIOT_PRODUCT_NAMES } from '../../services/riot-games'
 import { cleanAppRequest } from '../../services/app-finder'
 import { desktopController } from '../../services/desktop-controller-service'
+import { toolSecurity } from '../../services/tool-security'
+import { isUnsafeAppLaunchTarget } from '../../../shared/tool-security'
 
 /** Containers and binary formats: handling them as text destroys them for good */
 const NON_TEXT_EXTENSIONS = /\.(?:docx?|docm|dotx|xlsx?|xlsm|pptx?|pptm|odt|ods|odp|pdf|epub|zip|rar|7z|png|jpe?g|gif|webp|bmp|ico|mp3|wav|ogg|mp4|mkv|avi|exe|dll)$/i
@@ -311,11 +313,19 @@ export class ToolExecutor {
         case 'run_command': {
           const command = String(args.command || '')
           if (!command) return { success: false, output: 'Error: No command specified.' }
+          const auth = await toolSecurity.authorizeToolExecution('run_command', { command }, cwd)
+          if (!auth.allowed) {
+            return { success: false, output: auth.reason || 'Blocked: run_command was not authorized.' }
+          }
           return await ToolExecutor.runCommand(command, cwd)
         }
 
         case 'read_file': {
-          const targetPath = ToolExecutor.resolvePath(String(args.path || ''), cwd)
+          const rawPath = String(args.path || '')
+          const resolvedPath = ToolExecutor.resolvePath(rawPath, cwd)
+          const pathCheck = toolSecurity.validateFilePath(rawPath, resolvedPath, cwd, 'read')
+          if (!pathCheck.ok) return { success: false, output: pathCheck.error }
+          const targetPath = pathCheck.canonicalPath
           if (!fs.existsSync(targetPath)) {
             return { success: false, output: `Error: File does not exist: ${targetPath}` }
           }
@@ -331,8 +341,18 @@ export class ToolExecutor {
         }
 
         case 'write_file': {
-          const targetPath = ToolExecutor.resolvePath(String(args.path || ''), cwd)
+          const rawPath = String(args.path || '')
+          const resolvedPath = ToolExecutor.resolvePath(rawPath, cwd)
           const content = String(args.content || '')
+          const auth = await toolSecurity.authorizeToolExecution(
+            'write_file',
+            { ...args, path: rawPath, content, __resolvedPath: resolvedPath },
+            cwd
+          )
+          if (!auth.allowed) {
+            return { success: false, output: auth.reason || 'Blocked: write_file was not authorized.' }
+          }
+          const targetPath = auth.canonicalPath || resolvedPath
           if (NON_TEXT_EXTENSIONS.test(targetPath)) return unsupportedFile(targetPath)
           if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile() && !isSafeText(fs.readFileSync(targetPath))) {
             return unsupportedFile(targetPath)
@@ -346,7 +366,19 @@ export class ToolExecutor {
         }
 
         case 'edit_file': {
-          const targetPath = ToolExecutor.resolvePath(String(args.path || ''), cwd)
+          const rawPath = String(args.path || '')
+          const resolvedPath = ToolExecutor.resolvePath(rawPath, cwd)
+          const target = String(args.target || '')
+          const replacement = String(args.replacement || '')
+          const auth = await toolSecurity.authorizeToolExecution(
+            'edit_file',
+            { ...args, path: rawPath, target, replacement, __resolvedPath: resolvedPath },
+            cwd
+          )
+          if (!auth.allowed) {
+            return { success: false, output: auth.reason || 'Blocked: edit_file was not authorized.' }
+          }
+          const targetPath = auth.canonicalPath || resolvedPath
           if (!fs.existsSync(targetPath)) {
             return { success: false, output: `Error: File does not exist: ${targetPath}` }
           }
@@ -354,8 +386,6 @@ export class ToolExecutor {
           const raw = fs.readFileSync(targetPath)
           if (!isSafeText(raw)) return unsupportedFile(targetPath)
           const original = raw.toString('utf-8')
-          const target = String(args.target || '')
-          const replacement = String(args.replacement || '')
 
           if (!target) {
             return { success: false, output: `Error: edit_file needs the exact text to replace; nothing was changed in ${targetPath}.` }
@@ -373,7 +403,11 @@ export class ToolExecutor {
         }
 
         case 'list_directory': {
-          const targetDir = ToolExecutor.resolvePath(String(args.path || '.'), cwd)
+          const rawPath = String(args.path || '.')
+          const resolvedDir = ToolExecutor.resolvePath(rawPath, cwd)
+          const pathCheck = toolSecurity.validateFilePath(rawPath, resolvedDir, cwd, 'list')
+          if (!pathCheck.ok) return { success: false, output: pathCheck.error }
+          const targetDir = pathCheck.canonicalPath
           if (!fs.existsSync(targetDir)) {
             return { success: false, output: `Error: Directory not found: ${targetDir}` }
           }
@@ -636,6 +670,12 @@ export class ToolExecutor {
 
     if (!rawTarget && !rawUrl && !rawQuery) {
       return { success: false, output: 'Error: No application, URL, or song query provided to open.' }
+    }
+
+    // Prevent open_application from being abused as a shell/script launcher bypass
+    const unsafeLaunchReason = isUnsafeAppLaunchTarget(rawTarget, rawUrl)
+    if (unsafeLaunchReason) {
+      return { success: false, output: unsafeLaunchReason }
     }
 
     let target = (rawTarget || (rawQuery ? 'music' : '')).toLowerCase().trim()
@@ -1141,10 +1181,16 @@ export class ToolExecutor {
       return { success: false, output: 'Error: path parameter is required for delete_path' }
     }
     try {
-      let resolved = rawPath
-      if (!path.isAbsolute(resolved)) {
-        resolved = path.join(cwd || process.cwd(), rawPath)
+      const resolvedPath = ToolExecutor.resolvePath(rawPath, cwd || process.cwd())
+      const auth = await toolSecurity.authorizeToolExecution(
+        'delete_path',
+        { ...args, path: rawPath, __resolvedPath: resolvedPath },
+        cwd || process.cwd()
+      )
+      if (!auth.allowed) {
+        return { success: false, output: auth.reason || 'Blocked: delete_path was not authorized.' }
       }
+      const resolved = auth.canonicalPath || resolvedPath
       if (!fs.existsSync(resolved)) {
         return { success: false, output: `Target "${rawPath}" does not exist at "${resolved}".` }
       }

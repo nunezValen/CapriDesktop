@@ -16,6 +16,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { exec } from '../services/hidden-process'
 import { queueResult } from '../services/pending-result'
+import { toolSecurity } from '../services/tool-security'
+import { isPathInsideRoot, resolveCanonicalPath } from '../../shared/path-security'
 
 export type CodingLang = 'es' | 'en'
 
@@ -75,6 +77,15 @@ export class CodingAgent {
   }
 
   public async run(request: string): Promise<void> {
+    if (!toolSecurity.areDangerousToolsAllowedForActiveMod()) {
+      const activeMod = toolSecurity.getActiveModSecurityContext()
+      this.hooks.say(
+        this.es()
+          ? `Las herramientas de archivos y comandos están deshabilitadas mientras el mod "${activeMod?.name || 'activo'}" está activo sin permiso. Habilitalo explícitamente en Configuración > Mods si confiás en este mod.`
+          : `File and command tools are disabled while character mod "${activeMod?.name || 'active'}" is active without permission. Enable them explicitly in Settings > Mods if you trust this mod.`
+      )
+      return
+    }
     const base = this.ollamaBase()
     const model = await this.resolveCoderModel(base)
     if (!model) {
@@ -136,7 +147,7 @@ export class CodingAgent {
 
       // Files
       for (const m of reply.matchAll(FILE_BLOCK)) {
-        feedback.push(this.writeFile(m[1], m[2]))
+        feedback.push(await this.writeFile(m[1], m[2]))
       }
       // A file that was opened but never closed = output got cut off by the token limit
       const lastOpen = reply.lastIndexOf('<<<FILE')
@@ -238,7 +249,7 @@ export class CodingAgent {
     ].join('\n')
   }
 
-  private writeFile(rawPath: string, rawContent: string): string {
+  private async writeFile(rawPath: string, rawContent: string): Promise<string> {
     const rel = normalizeRel(rawPath)
     const target = this.safePath(rel)
     if (!target) return `ERROR: refused to write outside the project folder: ${rawPath}`
@@ -249,13 +260,22 @@ export class CodingAgent {
     if (isPlaceholder(content)) {
       return `ERROR: ${rel} was NOT written: its content was a placeholder ("${content.trim().slice(0, 40)}"), not the real file. Write the COMPLETE content of ${rel}.`
     }
-    this.hooks.toolStarted('write_file', { path: target })
+    const auth = await toolSecurity.authorizeToolExecution(
+      'write_file',
+      { path: rel, content, __resolvedPath: target, __extraAllowedRoots: [this.projectRoot] },
+      this.projectRoot
+    )
+    if (!auth.allowed) {
+      return `ERROR: ${auth.reason || `write_file rejected for ${rel}`}`
+    }
+    const safeTarget = auth.canonicalPath || target
+    this.hooks.toolStarted('write_file', { path: safeTarget })
     try {
-      fs.mkdirSync(path.dirname(target), { recursive: true })
-      fs.writeFileSync(target, content, 'utf-8')
+      fs.mkdirSync(path.dirname(safeTarget), { recursive: true })
+      fs.writeFileSync(safeTarget, content, 'utf-8')
       this.writtenFiles.add(rel)
       const lines = content.split('\n').length
-      this.hooks.toolFinished('write_file', `${target} (${lines} lines)`, true)
+      this.hooks.toolFinished('write_file', `${safeTarget} (${lines} lines)`, true)
       return `Wrote ${rel} (${lines} lines).`
     } catch (err: any) {
       this.hooks.toolFinished('write_file', String(err?.message || err), false)
@@ -283,12 +303,16 @@ export class CodingAgent {
     return `CURRENT CONTENT OF ${rel} (line numbers are NOT part of the file; rewrite the whole file fixed, without them):\n${body}`
   }
 
-  private runCommand(cmd: string): Promise<string> {
+  private async runCommand(cmd: string): Promise<string> {
     const command = cmd.trim()
-    if (!command) return Promise.resolve('ERROR: empty command.')
-    if (DANGEROUS_CMD.test(command)) return Promise.resolve(`ERROR: command refused for safety: ${command}`)
+    if (!command) return 'ERROR: empty command.'
+    if (DANGEROUS_CMD.test(command)) return `ERROR: command refused for safety: ${command}`
+    const auth = await toolSecurity.authorizeToolExecution('run_command', { command }, this.projectRoot)
+    if (!auth.allowed) {
+      return `ERROR: ${auth.reason || `command rejected: ${command}`}`
+    }
     this.hooks.toolStarted('run_command', { command, cwd: this.projectRoot })
-    return new Promise((resolve) => {
+    return await new Promise((resolve) => {
       exec(command, { cwd: this.projectRoot, timeout: 180_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
         const out = `${stdout || ''}${stderr ? `\n${stderr}` : ''}`.trim().slice(-4000)
         this.hooks.toolFinished('run_command', out || (err ? String(err.message) : 'ok'), !err)
@@ -399,10 +423,10 @@ export class CodingAgent {
   }
 
   private safePath(rel: string): string | null {
-    if (!rel || path.isAbsolute(rel)) return null
+    if (!rel || path.isAbsolute(rel) || rel.includes('\0')) return null
     const abs = path.resolve(this.projectRoot, rel)
-    const root = path.resolve(this.projectRoot) + path.sep
-    return abs.startsWith(root) ? abs : null
+    if (!isPathInsideRoot(abs, this.projectRoot)) return null
+    return resolveCanonicalPath(abs).canonical
   }
 
   private slugFrom(request: string): string {

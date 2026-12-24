@@ -2,34 +2,49 @@
  * Character Mods service: manages custom character packs (.caprimod) containing sprites,
  * character name & wake words, personality prompt, shareable voice preset (never API keys),
  * and UI theme colors.
+ *
+ * Security model:
+ * - Importing a `.caprimod` goes through an inspect/preview stage before writing or activating.
+ * - Relative asset paths inside `manifest.json` are strictly confined inside the mod directory.
+ * - Mod system prompts are NOT written into the trusted user system prompt store; they are
+ *   wrapped in `<untrusted_mod_content>` delimiters at prompt-assembly time.
+ * - Mod permissions (`allowSystemTools`) are stored separately in `securityStore` and bound to
+ *   the SHA-256 hash of the mod's prompt, defaulting to OFF.
  */
 
 import { app, dialog } from 'electron'
+import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
 import {
   MOD_FORMAT_VERSION,
   SPRITE_SLOTS,
+  buildUntrustedModPromptBlock,
+  detectModPromptSecurityNotices,
   isSafeAudioDataUrl,
   isSafeMediaDataUrl,
   sanitizeModId,
   validateModPackage,
   type CharacterModManifest,
   type CharacterModSummary,
+  type ModImportPreview,
   type ModThemeColors,
   type ModVoicePreset,
   type ModsStatePayload,
   type ResolvedCharacterMod,
   type SpriteSlot
 } from '../../shared/character-mod'
-import { getSystemPromptInfo, resetSystemPrompt, setPersonaStyle, setSystemPrompt } from './system-prompt-store'
+import { validateModAssetPath } from '../../shared/path-security'
+import { getSystemPromptInfo, registerActiveModPersonaProvider, resetSystemPrompt, setPersonaStyle, setSystemPrompt } from './system-prompt-store'
 import { voiceService } from './voice-service'
 import { voiceDataDir } from './app-paths'
 import { windowManager } from '../windows/window-manager'
 import { IPC_CHANNELS } from '../ipc/channels'
+import { securityStore } from './security-store'
 
 const MAX_MOD_FILE_BYTES = 45 * 1024 * 1024 // 45 MB cap for .caprimod bundles
 const MAX_SPRITE_BYTES = 12 * 1024 * 1024 // 12 MB per sprite file
+const STAGED_IMPORT_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
 interface ModsIndex {
   activeModId: string | null
@@ -41,6 +56,12 @@ interface ModsIndex {
     teasing?: string
     voice?: ModVoicePreset
   }
+}
+
+interface StagedImport {
+  mod: CharacterModManifest
+  fileName: string
+  createdAt: number
 }
 
 export interface SaveModInput {
@@ -114,6 +135,7 @@ function fileToDataUrl(filePath: string): string | undefined {
 class ModService {
   private indexCache: ModsIndex | null = null
   private resolvedActiveCache: ResolvedCharacterMod | null | undefined
+  private stagedImports = new Map<string, StagedImport>()
 
   private modsRoot(): string {
     const dir = path.join(app.getPath('userData'), 'mods')
@@ -135,7 +157,7 @@ class ModService {
     try {
       const raw = JSON.parse(fs.readFileSync(this.indexFile(), 'utf-8')) as Partial<ModsIndex>
       this.indexCache = {
-        activeModId: typeof raw.activeModId === 'string' && raw.activeModId.trim() ? raw.activeModId : null,
+        activeModId: typeof raw.activeModId === 'string' && raw.activeModId.trim() ? sanitizeModId(raw.activeModId) : null,
         defaultBackup: raw.defaultBackup
       }
     } catch {
@@ -215,7 +237,8 @@ class ModService {
           const ext = MIME_TO_EXT[parsed.mime] || 'wav'
           const cloneDir = path.join(voiceDataDir(), 'clone')
           fs.mkdirSync(cloneDir, { recursive: true })
-          const refPath = path.join(cloneDir, `mod_ref_${modFolder ? path.basename(modFolder) : 'custom'}.${ext}`)
+          const safeName = sanitizeModId(modFolder ? path.basename(modFolder) : 'custom')
+          const refPath = path.join(cloneDir, `mod_ref_${safeName}.${ext}`)
           fs.writeFileSync(refPath, parsed.buffer)
           q.clone_reference_audio = refPath
         }
@@ -226,11 +249,14 @@ class ModService {
   }
 
   private readManifest(id: string): CharacterModManifest | null {
-    const dir = this.modDir(id)
+    const safeId = sanitizeModId(id)
+    const dir = this.modDir(safeId)
     const file = path.join(dir, 'manifest.json')
     if (!fs.existsSync(file)) return null
     try {
-      return JSON.parse(fs.readFileSync(file, 'utf-8')) as CharacterModManifest
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as CharacterModManifest
+      // Enforce canonical id matching its directory so manifest cannot spoof another mod's permissions
+      return { ...parsed, id: safeId }
     } catch {
       return null
     }
@@ -245,20 +271,49 @@ class ModService {
       if (isSafeMediaDataUrl(entry)) {
         sprites[slot] = entry
       } else {
-        const resolved = fileToDataUrl(path.join(dir, entry))
+        const safeFile = validateModAssetPath(dir, entry)
+        const resolved = safeFile ? fileToDataUrl(safeFile) : undefined
         if (resolved) sprites[slot] = resolved
       }
     }
     let preview: string | undefined
     if (manifest.preview) {
-      preview = isSafeMediaDataUrl(manifest.preview) ? manifest.preview : fileToDataUrl(path.join(dir, manifest.preview))
+      if (isSafeMediaDataUrl(manifest.preview)) {
+        preview = manifest.preview
+      } else {
+        const safePreview = validateModAssetPath(dir, manifest.preview)
+        preview = safePreview ? fileToDataUrl(safePreview) : undefined
+      }
     }
     if (!preview) preview = sprites.standing || sprites.idle || sprites.happy || Object.values(sprites)[0]
-    return { ...manifest, preview, sprites }
+    const perm = securityStore.getModPermissionState(manifest.id, manifest.systemPrompt)
+    return {
+      ...manifest,
+      preview,
+      sprites,
+      allowSystemTools: perm.allowSystemTools,
+      promptTampered: perm.promptTampered
+    }
   }
 
   public getActiveMod(): ResolvedCharacterMod | null {
-    if (this.resolvedActiveCache !== undefined) return this.resolvedActiveCache
+    if (this.resolvedActiveCache !== undefined) {
+      if (!this.resolvedActiveCache) return null
+      // Always re-read manifest prompt & live permission state so disk tampering is caught immediately
+      const freshManifest = this.readManifest(this.resolvedActiveCache.id)
+      if (!freshManifest) {
+        this.resolvedActiveCache = null
+        return null
+      }
+      const perm = securityStore.getModPermissionState(freshManifest.id, freshManifest.systemPrompt)
+      this.resolvedActiveCache = {
+        ...this.resolvedActiveCache,
+        systemPrompt: freshManifest.systemPrompt,
+        allowSystemTools: perm.allowSystemTools,
+        promptTampered: perm.promptTampered
+      }
+      return this.resolvedActiveCache
+    }
     const { activeModId } = this.loadIndex()
     if (!activeModId) {
       this.resolvedActiveCache = null
@@ -271,6 +326,16 @@ class ModService {
     }
     this.resolvedActiveCache = this.resolveMod(manifest)
     return this.resolvedActiveCache
+  }
+
+  /**
+   * Returns the active mod's personality wrapped in untrusted data delimiters,
+   * or null if no mod (or no mod systemPrompt) is active.
+   */
+  public getActiveUntrustedPersonaBlock(): string | null {
+    const mod = this.getActiveMod()
+    if (!mod || !mod.systemPrompt?.trim()) return null
+    return buildUntrustedModPromptBlock(mod)
   }
 
   public getActiveCharacterName(): string {
@@ -298,12 +363,25 @@ class ModService {
         const dir = this.modDir(manifest.id)
         let preview: string | undefined
         if (manifest.preview) {
-          preview = isSafeMediaDataUrl(manifest.preview) ? manifest.preview : fileToDataUrl(path.join(dir, manifest.preview))
+          if (isSafeMediaDataUrl(manifest.preview)) {
+            preview = manifest.preview
+          } else {
+            const safePreview = validateModAssetPath(dir, manifest.preview)
+            preview = safePreview ? fileToDataUrl(safePreview) : undefined
+          }
         }
         if (!preview) {
           const firstRel = Object.values(manifest.sprites || {}).find(Boolean)
-          if (firstRel) preview = isSafeMediaDataUrl(firstRel) ? firstRel : fileToDataUrl(path.join(dir, firstRel))
+          if (firstRel) {
+            if (isSafeMediaDataUrl(firstRel)) {
+              preview = firstRel
+            } else {
+              const safeRel = validateModAssetPath(dir, firstRel)
+              preview = safeRel ? fileToDataUrl(safeRel) : undefined
+            }
+          }
         }
+        const perm = securityStore.getModPermissionState(manifest.id, manifest.systemPrompt)
         mods.push({
           id: manifest.id,
           name: manifest.name,
@@ -319,6 +397,9 @@ class ModService {
           hasVoice: !!manifest.voice && Object.keys(manifest.voice).length > 0,
           hasTheme: !!manifest.theme && Object.keys(manifest.theme).length > 0,
           theme: manifest.theme,
+          source: manifest.source || 'imported',
+          allowSystemTools: perm.allowSystemTools,
+          promptTampered: perm.promptTampered,
           updatedAt: manifest.updatedAt || manifest.createdAt || 0
         })
       }
@@ -327,13 +408,32 @@ class ModService {
     return {
       activeModId: index.activeModId,
       activeMod: this.getActiveMod(),
-      mods
+      mods,
+      autoApproveWithoutMod: securityStore.getSettings().autoApproveWithoutMod
     }
   }
 
   public getModDetails(id: string): ResolvedCharacterMod | null {
     const manifest = this.readManifest(id)
     return manifest ? this.resolveMod(manifest) : null
+  }
+
+  public setModSystemToolsPermission(id: string, allow: boolean): ModsStatePayload {
+    const manifest = this.readManifest(id)
+    if (!manifest) return this.listMods()
+    securityStore.setModSystemToolsPermission(manifest.id, !!allow, manifest.systemPrompt)
+    this.resolvedActiveCache = undefined
+    const state = this.listMods()
+    this.broadcastChange(state)
+    console.log(`[ModService] Mod "${manifest.id}" system tools permission set to: ${!!allow}`)
+    return state
+  }
+
+  public setAutoApproveWithoutMod(enabled: boolean): ModsStatePayload {
+    securityStore.setAutoApproveWithoutMod(!!enabled)
+    const state = this.listMods()
+    this.broadcastChange(state)
+    return state
   }
 
   private writeModToDisk(mod: CharacterModManifest): CharacterModManifest {
@@ -352,8 +452,11 @@ class ModService {
         const rel = path.join('sprites', `${slot}.${ext}`).replace(/\\/g, '/')
         fs.writeFileSync(path.join(dir, rel), parsed.buffer)
         diskSprites[slot] = rel
-      } else if (fs.existsSync(path.join(dir, val))) {
-        diskSprites[slot] = val
+      } else {
+        const safeExisting = validateModAssetPath(dir, val)
+        if (safeExisting && fs.existsSync(safeExisting)) {
+          diskSprites[slot] = val
+        }
       }
     }
 
@@ -365,8 +468,11 @@ class ModService {
         diskPreview = `preview.${ext}`
         fs.writeFileSync(path.join(dir, diskPreview), parsed.buffer)
       }
-    } else if (mod.preview && fs.existsSync(path.join(dir, mod.preview))) {
-      diskPreview = mod.preview
+    } else if (mod.preview) {
+      const safePreview = validateModAssetPath(dir, mod.preview)
+      if (safePreview && fs.existsSync(safePreview)) {
+        diskPreview = mod.preview
+      }
     }
 
     const stored: CharacterModManifest = {
@@ -405,11 +511,16 @@ class ModService {
       theme: input.theme,
       voice,
       sprites: input.sprites ?? existing?.sprites ?? {},
+      source: existing?.source || 'local',
       createdAt: existing?.createdAt || Date.now(),
       updatedAt: Date.now()
     }
 
     const stored = this.writeModToDisk(merged)
+    // If prompt changed on an existing mod, revoke prior system-tool grant so user must re-approve explicitly
+    if (existing && existing.systemPrompt !== stored.systemPrompt) {
+      securityStore.deleteModPermission(id)
+    }
     if (this.loadIndex().activeModId === id || input.activate) {
       this.activateMod(id)
     } else {
@@ -424,6 +535,7 @@ class ModService {
       // Restore default Capri
       if (index.activeModId && index.defaultBackup) {
         const b = index.defaultBackup
+        // Backwards compatibility for upgrades from 2.0.0 where activateMod wrote to capri_system_prompt.json
         if (b.hadCustomPrompt && b.prompt) setSystemPrompt(b.prompt)
         else resetSystemPrompt()
         setPersonaStyle({ tone: b.tone || 'default', teasing: b.teasing || 'default' })
@@ -452,9 +564,8 @@ class ModService {
       }
     }
 
-    if (manifest.systemPrompt?.trim()) {
-      setSystemPrompt(manifest.systemPrompt)
-    }
+    // Security: do NOT copy untrusted mod prompts into Capri's trusted system-prompt store.
+    // The active mod's systemPrompt is kept isolated and wrapped in <untrusted_mod_content> at runtime.
     if (manifest.tone || manifest.teasing) {
       setPersonaStyle({ tone: manifest.tone || 'default', teasing: manifest.teasing || 'default' })
     }
@@ -475,6 +586,7 @@ class ModService {
     if (this.loadIndex().activeModId === safe) {
       this.activateMod(null)
     }
+    securityStore.deleteModPermission(safe)
     try {
       fs.rmSync(this.modDir(safe), { recursive: true, force: true })
     } catch (err) {
@@ -505,8 +617,10 @@ class ModService {
     const manifest = this.readManifest(id)
     if (!manifest) return { ok: false, error: 'Mod not found.' }
     const resolved = this.resolveMod(manifest)
+    // Strip internal-only runtime security fields before exporting
+    const { allowSystemTools: _a, promptTampered: _t, source: _s, ...exportable } = resolved
     const pack: CharacterModManifest = {
-      ...resolved,
+      ...exportable,
       formatVersion: MOD_FORMAT_VERSION
     }
     const save = await dialog.showSaveDialog({
@@ -522,7 +636,26 @@ class ModService {
     }
   }
 
-  public async importModFile(explicitPath?: string, activate = true): Promise<{ ok: boolean; mod?: ResolvedCharacterMod; state?: ModsStatePayload; canceled?: boolean; error?: string }> {
+  private pruneStagedImports(): void {
+    const now = Date.now()
+    for (const [token, staged] of this.stagedImports.entries()) {
+      if (now - staged.createdAt > STAGED_IMPORT_TTL_MS) {
+        this.stagedImports.delete(token)
+      }
+    }
+  }
+
+  /**
+   * Step 1 of safe import: picks and validates a `.caprimod` file WITHOUT writing it to disk
+   * or activating it, returning a full human-readable preview + security notices.
+   */
+  public async inspectModFile(explicitPath?: string): Promise<{
+    ok: boolean
+    preview?: ModImportPreview
+    canceled?: boolean
+    error?: string
+  }> {
+    this.pruneStagedImports()
     let filePath = explicitPath
     if (!filePath) {
       const picked = await dialog.showOpenDialog({
@@ -538,12 +671,79 @@ class ModService {
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
       const validated = validateModPackage(raw)
       if (!validated.ok) return { ok: false, error: validated.error }
-      const stored = this.writeModToDisk(validated.mod)
-      const state = activate ? this.activateMod(stored.id) : this.listMods()
-      return { ok: true, mod: this.resolveMod(stored), state }
+
+      const mod: CharacterModManifest = { ...validated.mod, source: 'imported' }
+      const stagingToken = crypto.randomUUID()
+      const fileName = path.basename(filePath)
+      this.stagedImports.set(stagingToken, { mod, fileName, createdAt: Date.now() })
+
+      const preview: ModImportPreview = {
+        stagingToken,
+        fileName,
+        isExternal: true,
+        verified: false,
+        mod: {
+          id: mod.id,
+          name: mod.name,
+          characterName: mod.characterName,
+          wakeWords: mod.wakeWords || [],
+          author: mod.author,
+          version: mod.version,
+          description: mod.description,
+          tags: mod.tags || [],
+          preview: mod.preview,
+          systemPrompt: mod.systemPrompt,
+          spriteCount: Object.keys(mod.sprites || {}).length,
+          hasVoice: !!mod.voice && Object.keys(mod.voice).length > 0,
+          hasTheme: !!mod.theme && Object.keys(mod.theme).length > 0,
+          theme: mod.theme
+        },
+        securityNotices: detectModPromptSecurityNotices(mod.systemPrompt)
+      }
+      return { ok: true, preview }
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Could not read .caprimod file.' }
     }
+  }
+
+  /**
+   * Step 2 of safe import: commits a previously inspected `.caprimod` after explicit user review.
+   * System tool permissions are always revoked/disabled on import so a mod can never inherit or
+   * self-grant privileges.
+   */
+  public confirmStagedImport(
+    stagingToken: string,
+    activate = true
+  ): { ok: boolean; mod?: ResolvedCharacterMod; state?: ModsStatePayload; error?: string } {
+    this.pruneStagedImports()
+    const staged = this.stagedImports.get(stagingToken)
+    if (!staged) {
+      return { ok: false, error: 'Import preview expired or was cancelled. Please select the .caprimod file again.' }
+    }
+    this.stagedImports.delete(stagingToken)
+    // Always revoke any previous permission for this mod ID when importing a new/updated file
+    securityStore.deleteModPermission(staged.mod.id)
+    const stored = this.writeModToDisk({ ...staged.mod, source: 'imported' })
+    const state = activate ? this.activateMod(stored.id) : this.listMods()
+    return { ok: true, mod: this.resolveMod(stored), state }
+  }
+
+  public cancelStagedImport(stagingToken: string): boolean {
+    return this.stagedImports.delete(stagingToken)
+  }
+
+  /**
+   * Legacy direct import entry point: imports WITHOUT auto-activating by default so untrusted
+   * mods are never activated silently without user review.
+   */
+  public async importModFile(
+    explicitPath?: string,
+    activate = false
+  ): Promise<{ ok: boolean; mod?: ResolvedCharacterMod; state?: ModsStatePayload; canceled?: boolean; error?: string }> {
+    const inspected = await this.inspectModFile(explicitPath)
+    if (inspected.canceled) return { ok: false, canceled: true }
+    if (!inspected.ok || !inspected.preview) return { ok: false, error: inspected.error }
+    return this.confirmStagedImport(inspected.preview.stagingToken, activate)
   }
 
   private broadcastChange(state: ModsStatePayload): void {
@@ -554,3 +754,13 @@ class ModService {
 }
 
 export const modService = new ModService()
+
+registerActiveModPersonaProvider(() => {
+  const mod = modService.getActiveMod()
+  if (!mod || !mod.systemPrompt?.trim()) return null
+  return {
+    name: mod.name,
+    characterName: mod.characterName,
+    systemPrompt: mod.systemPrompt
+  }
+})

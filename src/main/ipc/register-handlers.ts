@@ -20,6 +20,9 @@ import { terminalManager } from '../terminal/terminal-manager'
 import { roamingManager } from '../roaming/roaming-manager'
 import { voiceService, needsSpokenTranslator } from '../services/voice-service'
 import { modService, type SaveModInput } from '../services/mod-service'
+import { toolSecurity } from '../services/tool-security'
+import { securityStore } from '../services/security-store'
+import { isPathInsideRoot, resolveCanonicalPath } from '../../shared/path-security'
 import { benchmarkService } from '../services/benchmark-service'
 import type { QwenTtsConfig } from '../../shared/qwen-tts'
 import { voiceDataDir } from '../services/app-paths'
@@ -362,7 +365,33 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.MODS_PICK_SPRITE, () => modService.pickSpriteFile())
   ipcMain.handle(IPC_CHANNELS.MODS_EXPORT, (_event, id: string) => modService.exportMod(id))
   ipcMain.handle(IPC_CHANNELS.MODS_IMPORT, () => modService.importModFile())
+  ipcMain.handle(IPC_CHANNELS.MODS_INSPECT_IMPORT, () => modService.inspectModFile())
+  ipcMain.handle(
+    IPC_CHANNELS.MODS_CONFIRM_IMPORT,
+    (_event, payload: { stagingToken: string; activate?: boolean }) =>
+      modService.confirmStagedImport(String(payload?.stagingToken || ''), payload?.activate !== false)
+  )
+  ipcMain.handle(IPC_CHANNELS.MODS_CANCEL_IMPORT, (_event, stagingToken: string) =>
+    modService.cancelStagedImport(String(stagingToken || ''))
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.MODS_SET_PERMISSIONS,
+    (_event, payload: { id: string; allowSystemTools: boolean }) =>
+      modService.setModSystemToolsPermission(String(payload?.id || ''), payload?.allowSystemTools === true)
+  )
   ipcMain.handle(IPC_CHANNELS.MODS_CAPTURE_VOICE, () => modService.captureCurrentVoicePreset())
+
+  // Runtime tool security & Human-in-the-Loop confirmation
+  ipcMain.handle(IPC_CHANNELS.SECURITY_GET_SETTINGS, () => securityStore.getSettings())
+  ipcMain.handle(IPC_CHANNELS.SECURITY_SET_AUTO_APPROVE, (_event, enabled: boolean) =>
+    modService.setAutoApproveWithoutMod(enabled === true)
+  )
+  ipcMain.handle(IPC_CHANNELS.TOOL_CONFIRM_GET_PENDING, () => toolSecurity.getPendingConfirmation())
+  ipcMain.handle(
+    IPC_CHANNELS.TOOL_CONFIRM_RESPONSE,
+    (_event, payload: { requestId: string; approved: boolean }) =>
+      toolSecurity.resolveConfirmation(String(payload?.requestId || ''), payload?.approved === true)
+  )
 
   ipcMain.handle(IPC_CHANNELS.COMPANION_SET_HIT_THROUGH, (_event, ignore: boolean) => {
     windowManager.setCompanionHitThrough(!!ignore)
@@ -630,13 +659,14 @@ export function registerIpcHandlers(): void {
   // One directory level at a time (lazy file tree in the code editor)
   ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, async (_event, payload: { rootDir: string; relDir?: string }) => {
     try {
-      const root = payload.rootDir || process.cwd()
+      const root = path.resolve(payload.rootDir || process.cwd())
       const rel = (payload.relDir || '').replace(/\\/g, '/').replace(/^\/+/, '')
       const dir = path.resolve(root, rel)
-      if (!dir.startsWith(path.resolve(root)) || !fs.existsSync(dir)) return []
+      if (!isPathInsideRoot(dir, root) || !fs.existsSync(dir)) return []
+      const realDir = resolveCanonicalPath(dir).canonical
       const hidden = new Set(['node_modules', '.git', 'dist', 'out', 'build', 'coverage', '.venv', 'venv', '__pycache__', '.next', '.cache', '.idea', '.vscode'])
       return fs
-        .readdirSync(dir, { withFileTypes: true })
+        .readdirSync(realDir, { withFileTypes: true })
         .filter((e) => !hidden.has(e.name) && !(e.isDirectory() && e.name.startsWith('.')))
         .filter((e) => e.isDirectory() || e.isFile())
         .map((e) => ({ name: e.name, path: (rel ? `${rel}/` : '') + e.name, isDir: e.isDirectory() }))
@@ -649,9 +679,12 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.FS_READ_FILE, async (_event, payload: { rootDir: string; relPath: string }) => {
     try {
-      const fullPath = path.isAbsolute(payload.relPath)
-        ? payload.relPath
-        : path.join(payload.rootDir || process.cwd(), payload.relPath)
+      const root = path.resolve(payload.rootDir || process.cwd())
+      const rawRel = String(payload.relPath || '')
+      if (!rawRel || rawRel.includes('\0')) return null
+      const candidate = path.isAbsolute(rawRel) ? path.resolve(rawRel) : path.resolve(root, rawRel)
+      if (!isPathInsideRoot(candidate, root)) return null
+      const fullPath = resolveCanonicalPath(candidate).canonical
       if (!fs.existsSync(fullPath)) return null
       const stat = fs.statSync(fullPath)
       if (stat.size > 512 * 1024) {
@@ -665,9 +698,16 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.FS_WRITE_FILE, async (_event, payload: { rootDir: string; relPath: string; content: string }) => {
     try {
-      const fullPath = path.isAbsolute(payload.relPath)
-        ? payload.relPath
-        : path.join(payload.rootDir || process.cwd(), payload.relPath)
+      const root = path.resolve(payload.rootDir || process.cwd())
+      const rawRel = String(payload.relPath || '')
+      if (!rawRel || rawRel.includes('\0')) return false
+      const candidate = path.isAbsolute(rawRel) ? path.resolve(rawRel) : path.resolve(root, rawRel)
+      if (!isPathInsideRoot(candidate, root)) return false
+      const fullPath = resolveCanonicalPath(candidate).canonical
+      // Also refuse writing inside Capri's own protected configuration directories
+      for (const blocked of securityStore.getProtectedWriteRoots()) {
+        if (isPathInsideRoot(fullPath, blocked)) return false
+      }
       const parent = path.dirname(fullPath)
       if (!fs.existsSync(parent)) {
         fs.mkdirSync(parent, { recursive: true })

@@ -15,7 +15,8 @@ import * as path from 'path'
 import { scriptPath } from './app-paths'
 import { aiAppStatus, closeAiAppSessions, isAiAppId, runAiApp, warmAiApp, type AiAppId } from './ai-apps'
 import { personalize } from './user-profile'
-import { DEFAULT_SYSTEM_PROMPT, getSystemPromptPersona } from './system-prompt-store'
+import { DEFAULT_SYSTEM_PROMPT, getSystemPromptPersona, personaStyle } from './system-prompt-store'
+import { modService } from './mod-service'
 import { LOCAL_CHAT_NUM_CTX, fromNativeChat, isLocalOllamaChat, isLocalOllamaNative, nativeChatUrl, toNativeChat, withChatContext } from './ollama-chat'
 
 /** 'app': an AI app installed on this PC (Antigravity, Claude Code, Codex): preset says which, model its model */
@@ -379,6 +380,11 @@ let personaCache: string | null | undefined
 
 /** The "capri" Ollama model carries its persona in the Modelfile: a cloud model needs it in the request */
 function capriPersona(): string | null {
+  const untrustedModBlock = modService.getActiveUntrustedPersonaBlock()
+  if (untrustedModBlock) {
+    const style = personaStyle()
+    return personalize(`${untrustedModBlock}${style ? `\n\n${style}` : ''}`)
+  }
   // The personality written in Capri // Brain wins over the bundled one
   const custom = getSystemPromptPersona()
   if (custom !== DEFAULT_SYSTEM_PROMPT) return personalize(custom)

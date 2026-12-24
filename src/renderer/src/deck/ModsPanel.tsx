@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Check, Download, ExternalLink, Image as ImageIcon, Palette, Pencil, Plus, RotateCcw, Sparkles, Trash2, Upload, Volume2 } from 'lucide-react'
+import { AlertTriangle, Check, Download, ExternalLink, Eye, Image as ImageIcon, Lock, Palette, Pencil, Plus, RotateCcw, Shield, ShieldAlert, ShieldCheck, Sparkles, Trash2, Upload, Volume2, X } from 'lucide-react'
 import {
   DEFAULT_THEME_COLORS,
   SPRITE_SLOTS,
   THEME_PRESETS,
+  detectModPromptSecurityNotices,
   normalizeTheme,
+  type ModImportPreview,
   type ModThemeColors,
   type ModVoicePreset,
   type ModsStatePayload,
+  type ResolvedCharacterMod,
   type SpriteSlot
 } from '../../../shared/character-mod'
 import { applyModThemeColors } from '../utils/modTheme'
@@ -81,6 +84,10 @@ export const ModsPanel: React.FC = () => {
   const [showStudio, setShowStudio] = useState(false)
   const [status, setStatus] = useState<string>('')
   const [busy, setBusy] = useState(false)
+  /** Pending external .caprimod import preview awaiting explicit user review & confirmation */
+  const [importPreview, setImportPreview] = useState<ModImportPreview | null>(null)
+  /** Pending activation preview for an already-installed mod */
+  const [activatePreview, setActivatePreview] = useState<ResolvedCharacterMod | null>(null)
 
   // Studio fields
   const [name, setName] = useState('')
@@ -230,8 +237,26 @@ export const ModsPanel: React.FC = () => {
     setBusy(true)
     setStatus('')
     try {
-      const res = await window.api.mods.import()
+      const res = await window.api.mods.inspectImport()
       if (res.canceled) return
+      if (!res.ok || !res.preview) {
+        setStatus(res.error || (isEs ? 'No se pudo leer el .caprimod.' : 'Could not inspect .caprimod file.'))
+        return
+      }
+      setImportPreview(res.preview)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleConfirmImport = async (activate: boolean) => {
+    if (!importPreview) return
+    setBusy(true)
+    setStatus('')
+    const token = importPreview.stagingToken
+    try {
+      const res = await window.api.mods.confirmImport(token, activate)
+      setImportPreview(null)
       if (!res.ok || !res.mod) {
         setStatus(res.error || (isEs ? 'No se pudo importar el .caprimod.' : 'Could not import .caprimod file.'))
         return
@@ -241,10 +266,51 @@ export const ModsPanel: React.FC = () => {
         activeModRef.current = res.state.activeMod
         applyModThemeColors(res.state.activeMod?.theme ?? null)
       }
-      setStatus(isEs ? `Mod "${res.mod.name}" importado y activado.` : `Imported and activated "${res.mod.name}".`)
+      setStatus(
+        activate
+          ? isEs
+            ? `Mod "${res.mod.name}" importado y activado (tools del sistema deshabilitadas por defecto).`
+            : `Imported and activated "${res.mod.name}" (system tools disabled by default).`
+          : isEs
+            ? `Mod "${res.mod.name}" importado sin activar.`
+            : `Imported "${res.mod.name}" without activating.`
+      )
     } finally {
       setBusy(false)
     }
+  }
+
+  const handleCancelImport = async () => {
+    if (importPreview) {
+      await window.api.mods.cancelImport(importPreview.stagingToken).catch(() => {})
+      setImportPreview(null)
+    }
+  }
+
+  const requestActivatePreview = async (id: string) => {
+    const details = await window.api.mods.get(id)
+    if (!details) return
+    setActivatePreview(details)
+  }
+
+  const handleToggleModSystemTools = async (id: string, nextAllow: boolean) => {
+    const next = await window.api.mods.setPermissions(id, nextAllow)
+    setState(next)
+    activeModRef.current = next.activeMod
+    setStatus(
+      nextAllow
+        ? isEs
+          ? 'Permiso de herramientas del sistema habilitado para este mod. Igual se pedirá confirmación humana antes de cada comando o edición.'
+          : 'System tools enabled for this mod. Human confirmation is still required before every command or file change.'
+        : isEs
+          ? 'Herramientas del sistema bloqueadas para este mod (modo seguro).'
+          : 'System tools disabled for this mod (safe mode).'
+    )
+  }
+
+  const handleToggleAutoApproveWithoutMod = async (enabled: boolean) => {
+    const next = await window.api.security.setAutoApproveWithoutMod(enabled)
+    setState(next)
   }
 
   const handleExport = async (id: string) => {
@@ -400,6 +466,36 @@ export const ModsPanel: React.FC = () => {
               </div>
             </div>
 
+            {/* Security protection summary & HITL status */}
+            <div className="p-3 bg-black/70 border border-[var(--cp-cyan-border)] space-y-2 text-[12px]">
+              <div className="flex items-center gap-2 font-bold text-[var(--cp-cyan)]">
+                <ShieldCheck size={15} />
+                <span>
+                  {isEs
+                    ? 'Protección activa de mods y herramientas del sistema'
+                    : 'Active Mod & System Tool Security'}
+                </span>
+              </div>
+              <p className="text-[var(--cp-muted)] leading-relaxed">
+                {isEs
+                  ? 'Con un .caprimod activo, las herramientas peligrosas (run_command, escritura/edición/borrado de archivos) están bloqueadas por defecto. Además, toda ejecución peligrosa requiere confirmación humana explícita.'
+                  : 'While a .caprimod is active, dangerous tools (run_command, file write/edit/delete) are disabled by default. Every dangerous action also requires explicit human confirmation.'}
+              </p>
+              <label className="flex items-start gap-2 pt-1 text-[11px] text-stone-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={!!state.autoApproveWithoutMod}
+                  onChange={(e) => void handleToggleAutoApproveWithoutMod(e.target.checked)}
+                />
+                <span>
+                  {isEs
+                    ? 'Avanzado: auto-aprobar comandos y ediciones de archivos solo cuando NO haya ningún .caprimod activo (apagado por defecto; con cualquier mod activo siempre se exige confirmación).'
+                    : 'Advanced: auto-approve commands and file edits only when NO .caprimod is active (off by default; confirmation is ALWAYS forced when any mod is active).'}
+                </span>
+              </label>
+            </div>
+
             {/* Installed Custom Mods */}
             {state.mods.length === 0 ? (
               <div className="p-6 border border-dashed border-stone-800 text-center text-[var(--cp-muted)] space-y-3">
@@ -425,80 +521,127 @@ export const ModsPanel: React.FC = () => {
                   return (
                     <div
                       key={m.id}
-                      className={`p-3 border flex items-center gap-3 ${
+                      className={`p-3 border space-y-2.5 ${
                         active ? 'bg-[var(--cp-red-fill)] border-[var(--cp-red)]' : 'bg-black/50 border-stone-800'
                       }`}
                     >
-                      <div className="w-14 h-14 bg-black/80 border border-stone-800 shrink-0 flex items-center justify-center overflow-hidden">
-                        {m.preview ? (
-                          m.preview.startsWith('data:video/') ? (
-                            <video src={m.preview} muted autoPlay loop playsInline className="w-full h-full object-contain" />
+                      <div className="flex items-center gap-3">
+                        <div className="w-14 h-14 bg-black/80 border border-stone-800 shrink-0 flex items-center justify-center overflow-hidden">
+                          {m.preview ? (
+                            m.preview.startsWith('data:video/') ? (
+                              <video src={m.preview} muted autoPlay loop playsInline className="w-full h-full object-contain" />
+                            ) : (
+                              <img src={m.preview} alt={m.name} className="w-full h-full object-contain" />
+                            )
                           ) : (
-                            <img src={m.preview} alt={m.name} className="w-full h-full object-contain" />
-                          )
-                        ) : (
-                          <img src={defStanding} alt={m.name} className="w-full h-full object-contain opacity-75" />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-[15px] text-white truncate">{m.name}</span>
-                          <span className="text-[11px] text-[var(--cp-cyan)] font-mono">@{m.characterName}</span>
-                          {active && (
-                            <span className="text-[10px] px-1.5 py-0.5 bg-[var(--cp-red)] text-black font-bold uppercase">
-                              {isEs ? 'Activo' : 'Active'}
-                            </span>
+                            <img src={defStanding} alt={m.name} className="w-full h-full object-contain opacity-75" />
                           )}
                         </div>
-                        <p className="text-[12px] text-[var(--cp-muted)] truncate">
-                          {m.description || (isEs ? `Por ${m.author}` : `By ${m.author}`)}
-                        </p>
-                        <div className="flex items-center gap-2 mt-1 text-[11px] text-stone-400 flex-wrap">
-                          <span>{m.spriteCount > 0 ? `${m.spriteCount} custom sprites` : isEs ? 'Sprites originales' : 'Original sprites'}</span>
-                          {m.hasPrompt && <span>• Prompt</span>}
-                          {m.hasVoice && <span>• {isEs ? 'Voz' : 'Voice'}</span>}
-                          {m.hasTheme && <span>• {isEs ? 'Tema' : 'Theme'}</span>}
-                          {m.theme?.primary && (
-                            <span
-                              className="inline-block w-3 h-3 rounded-full border border-white/30"
-                              style={{ background: m.theme.primary }}
-                            />
-                          )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-[15px] text-white truncate">{m.name}</span>
+                            <span className="text-[11px] text-[var(--cp-cyan)] font-mono">@{m.characterName}</span>
+                            {active && (
+                              <span className="text-[10px] px-1.5 py-0.5 bg-[var(--cp-red)] text-black font-bold uppercase">
+                                {isEs ? 'Activo' : 'Active'}
+                              </span>
+                            )}
+                            {m.source !== 'local' && (
+                              <span className="text-[10px] px-1.5 py-0.5 bg-yellow-950/70 border border-yellow-600/60 text-yellow-300 uppercase">
+                                {isEs ? 'Externo / No verificado' : 'External / Unverified'}
+                              </span>
+                            )}
+                            {m.promptTampered ? (
+                              <span className="text-[10px] px-1.5 py-0.5 bg-red-950 border border-red-500 text-red-300 flex items-center gap-1">
+                                <ShieldAlert size={10} />
+                                {isEs ? 'Prompt modificado — permisos revocados' : 'Prompt modified — permissions revoked'}
+                              </span>
+                            ) : m.allowSystemTools ? (
+                              <span className="text-[10px] px-1.5 py-0.5 bg-amber-950/70 border border-amber-500/70 text-amber-300 flex items-center gap-1">
+                                <AlertTriangle size={10} />
+                                {isEs ? 'Tools habilitadas (con confirmación)' : 'System tools enabled (confirmed)'}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] px-1.5 py-0.5 bg-emerald-950/70 border border-emerald-600/50 text-emerald-300 flex items-center gap-1">
+                                <Lock size={10} />
+                                {isEs ? 'Tools bloqueadas' : 'System tools blocked'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[12px] text-[var(--cp-muted)] truncate">
+                            {m.description || (isEs ? `Por ${m.author}` : `By ${m.author}`)}
+                          </p>
+                          <div className="flex items-center gap-2 mt-1 text-[11px] text-stone-400 flex-wrap">
+                            <span>{m.spriteCount > 0 ? `${m.spriteCount} custom sprites` : isEs ? 'Sprites originales' : 'Original sprites'}</span>
+                            {m.hasPrompt && <span>• Prompt</span>}
+                            {m.hasVoice && <span>• {isEs ? 'Voz' : 'Voice'}</span>}
+                            {m.hasTheme && <span>• {isEs ? 'Tema' : 'Theme'}</span>}
+                            {m.theme?.primary && (
+                              <span
+                                className="inline-block w-3 h-3 rounded-full border border-white/30"
+                                style={{ background: m.theme.primary }}
+                              />
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {!active && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {!active && (
+                            <button
+                              type="button"
+                              onClick={() => void requestActivatePreview(m.id)}
+                              className="cp-btn px-2.5 py-1 text-[11px] flex items-center gap-1"
+                            >
+                              <Check size={12} /> {isEs ? 'Usar' : 'Use'}
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => void handleActivate(m.id)}
-                            className="cp-btn px-2.5 py-1 text-[11px] flex items-center gap-1"
+                            onClick={() => void openEditStudio(m.id)}
+                            className="px-2 py-1 bg-black border border-stone-700 hover:border-stone-500 text-[11px] cursor-pointer"
                           >
-                            <Check size={12} /> {isEs ? 'Usar' : 'Use'}
+                            {isEs ? 'Editar' : 'Edit'}
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void openEditStudio(m.id)}
-                          className="px-2 py-1 bg-black border border-stone-700 hover:border-stone-500 text-[11px] cursor-pointer"
-                        >
-                          {isEs ? 'Editar' : 'Edit'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleExport(m.id)}
-                          title={isEs ? 'Exportar .caprimod' : 'Export .caprimod'}
-                          className="p-1.5 bg-black border border-stone-700 hover:border-[var(--cp-cyan)] text-[var(--cp-cyan)] cursor-pointer"
-                        >
-                          <Download size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(m.id)}
-                          title={isEs ? 'Eliminar mod' : 'Delete mod'}
-                          className="p-1.5 bg-black border border-stone-700 hover:border-red-500 text-red-400 cursor-pointer"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleExport(m.id)}
+                            title={isEs ? 'Exportar .caprimod' : 'Export .caprimod'}
+                            className="p-1.5 bg-black border border-stone-700 hover:border-[var(--cp-cyan)] text-[var(--cp-cyan)] cursor-pointer"
+                          >
+                            <Download size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(m.id)}
+                            title={isEs ? 'Eliminar mod' : 'Delete mod'}
+                            className="p-1.5 bg-black border border-stone-700 hover:border-red-500 text-red-400 cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Per-mod least-privilege permission control (OFF by default) */}
+                      <div className="pt-2 border-t border-stone-800/80 flex items-start justify-between gap-3 text-[11px]">
+                        <label className="flex items-start gap-2 cursor-pointer text-stone-300">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={!!m.allowSystemTools}
+                            onChange={(e) => void handleToggleModSystemTools(m.id, e.target.checked)}
+                          />
+                          <span>
+                            <span className="font-semibold text-stone-200">
+                              {isEs
+                                ? 'Permitir herramientas del sistema (run_command y escritura/borrado de archivos)'
+                                : 'Allow system tools (run_command & file write/edit/delete)'}
+                            </span>
+                            <span className="block text-[10px] text-stone-400">
+                              {isEs
+                                ? 'Desactivado por defecto por seguridad. Riesgo: un mod malicioso podría intentar proponer comandos o cambios de archivos (siempre requerirá tu aprobación explícita).'
+                                : 'Disabled by default for safety. Risk: a malicious mod could try to propose commands or file changes (explicit approval is still required every time).'}
+                            </span>
+                          </span>
+                        </label>
                       </div>
                     </div>
                   )
@@ -770,6 +913,238 @@ export const ModsPanel: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Layer 4: Preview & Security Warning Modal before importing an external .caprimod */}
+      {importPreview && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-text"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-2xl max-h-[86vh] flex flex-col bg-[#0e0809] border-2 border-[var(--cp-yellow)] text-stone-100">
+            <div className="flex items-center justify-between px-4 py-3 bg-yellow-950/40 border-b border-yellow-500/40 shrink-0">
+              <div className="flex items-center gap-2">
+                <Eye size={16} className="text-yellow-400" />
+                <span className="cp-title text-[15px] text-yellow-300 uppercase">
+                  {isEs ? 'Vista previa de seguridad (.caprimod)' : 'Mod Security Preview (.caprimod)'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCancelImport()}
+                className="p-1 text-stone-400 hover:text-white cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 text-[12px] cp-scroll">
+              <div className="flex items-start gap-2.5 p-3 bg-yellow-950/40 border border-yellow-500/60 text-yellow-200">
+                <AlertTriangle size={16} className="text-yellow-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">
+                    {isEs
+                      ? 'Mod de origen externo / no verificado'
+                      : 'External / unverified mod source'}
+                  </div>
+                  <p className="text-yellow-200/90 mt-0.5">
+                    {isEs
+                      ? `Archivo: "${importPreview.fileName}". Revisá el contenido y las instrucciones antes de activarlo. Las herramientas del sistema (run_command y escritura/borrado de archivos) quedarán DESHABILITADAS por defecto.`
+                      : `File: "${importPreview.fileName}". Review the contents and prompt instructions below before activating. System tools (run_command and file write/edit/delete) will remain DISABLED by default.`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 p-2.5 bg-black/70 border border-stone-800">
+                <div className="w-12 h-12 bg-black border border-stone-800 flex items-center justify-center overflow-hidden shrink-0">
+                  {importPreview.mod.preview ? (
+                    importPreview.mod.preview.startsWith('data:video/') ? (
+                      <video src={importPreview.mod.preview} muted autoPlay loop playsInline className="w-full h-full object-contain" />
+                    ) : (
+                      <img src={importPreview.mod.preview} alt={importPreview.mod.name} className="w-full h-full object-contain" />
+                    )
+                  ) : (
+                    <img src={defStanding} alt={importPreview.mod.name} className="w-full h-full object-contain opacity-75" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-[14px] text-white">
+                    {importPreview.mod.name}{' '}
+                    <span className="text-[11px] font-mono text-[var(--cp-cyan)]">@{importPreview.mod.characterName}</span>
+                  </div>
+                  <div className="text-stone-400 text-[11px]">
+                    {isEs ? 'Autor' : 'Author'}: {importPreview.mod.author} • v{importPreview.mod.version} •{' '}
+                    {importPreview.mod.spriteCount} sprites
+                    {importPreview.mod.hasVoice ? ` • ${isEs ? 'Voz' : 'Voice'}` : ''}
+                    {importPreview.mod.hasTheme ? ` • ${isEs ? 'Tema' : 'Theme'}` : ''}
+                  </div>
+                  {importPreview.mod.description && (
+                    <p className="text-stone-300 mt-1">{importPreview.mod.description}</p>
+                  )}
+                </div>
+              </div>
+
+              {importPreview.securityNotices.length > 0 && (
+                <div className="p-3 bg-red-950/50 border border-red-500/70 text-red-200 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5 text-red-300">
+                    <ShieldAlert size={14} />
+                    {isEs ? 'Avisos detectados en el prompt del mod:' : 'Notices detected in mod prompt:'}
+                  </div>
+                  <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+                    {importPreview.securityNotices.map((n, i) => (
+                      <li key={i}>{n}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--cp-cyan)] font-bold">
+                  {isEs ? 'Instrucciones / Prompt de personalidad del mod:' : 'Mod personality prompt / instructions:'}
+                </div>
+                <pre className="p-3 bg-black border border-stone-800 text-stone-200 font-mono text-[11px] whitespace-pre-wrap break-words max-h-56 overflow-y-auto cp-scroll">
+                  {importPreview.mod.systemPrompt?.trim()
+                    ? importPreview.mod.systemPrompt
+                    : isEs
+                      ? '(Este mod no incluye instrucciones de prompt personalizadas)'
+                      : '(This mod does not include custom prompt instructions)'}
+                </pre>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-4 py-3 bg-black/70 border-t border-stone-800 shrink-0">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleCancelImport()}
+                className="px-3 py-1.5 bg-black border border-stone-700 text-stone-300 hover:text-white cursor-pointer"
+              >
+                {isEs ? 'Cancelar' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmImport(false)}
+                className="px-3 py-1.5 bg-[var(--cp-surface)] border border-stone-600 hover:border-[var(--cp-cyan)] text-stone-200 cursor-pointer"
+              >
+                {isEs ? 'Solo Importar' : 'Import Only'}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmImport(true)}
+                className="cp-btn px-4 py-1.5 text-[12px]"
+              >
+                {isEs ? 'Confirmar, Importar y Activar' : 'Confirm, Import & Activate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Layer 4: Preview & Confirmation Modal before activating an installed mod */}
+      {activatePreview && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-text"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-xl max-h-[82vh] flex flex-col bg-[#0e0809] border-2 border-[var(--cp-cyan)] text-stone-100">
+            <div className="flex items-center justify-between px-4 py-3 bg-black/70 border-b border-stone-800 shrink-0">
+              <div className="flex items-center gap-2">
+                <Shield size={16} className="text-[var(--cp-cyan)]" />
+                <span className="cp-title text-[15px] text-[var(--cp-cyan)] uppercase">
+                  {isEs ? `Activar mod: ${activatePreview.name}` : `Activate Mod: ${activatePreview.name}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivatePreview(null)}
+                className="p-1 text-stone-400 hover:text-white cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 text-[12px] cp-scroll">
+              {activatePreview.source !== 'local' && (
+                <div className="flex items-start gap-2 p-2.5 bg-yellow-950/40 border border-yellow-500/60 text-yellow-200">
+                  <AlertTriangle size={15} className="text-yellow-400 shrink-0 mt-0.5" />
+                  <span>
+                    {isEs
+                      ? 'Este mod proviene de un archivo externo / no verificado. Revisá sus instrucciones antes de activarlo.'
+                      : 'This mod comes from an external / unverified file. Review its instructions before activating.'}
+                  </span>
+                </div>
+              )}
+
+              {(() => {
+                const notices = detectModPromptSecurityNotices(activatePreview.systemPrompt)
+                if (!notices.length) return null
+                return (
+                  <div className="p-2.5 bg-red-950/50 border border-red-500/70 text-red-200 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5 text-red-300">
+                      <ShieldAlert size={14} />
+                      {isEs ? 'Avisos en el prompt:' : 'Prompt notices:'}
+                    </div>
+                    <ul className="list-disc pl-5 text-[11px]">
+                      {notices.map((n, i) => (
+                        <li key={i}>{n}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )
+              })()}
+
+              <div className="text-[11px] text-stone-400">
+                {isEs ? 'Personaje' : 'Character'}: <span className="text-white font-semibold">@{activatePreview.characterName}</span> •{' '}
+                {isEs ? 'Autor' : 'Author'}: {activatePreview.author} •{' '}
+                {activatePreview.allowSystemTools
+                  ? isEs
+                    ? 'Herramientas del sistema: HABILITADAS (con confirmación obligatoria)'
+                    : 'System tools: ENABLED (confirmation mandatory)'
+                  : isEs
+                    ? 'Herramientas del sistema: BLOQUEADAS'
+                    : 'System tools: BLOCKED'}
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--cp-cyan)] font-bold">
+                  {isEs ? 'Vista previa de instrucciones:' : 'Instructions preview:'}
+                </div>
+                <pre className="p-3 bg-black border border-stone-800 text-stone-200 font-mono text-[11px] whitespace-pre-wrap break-words max-h-52 overflow-y-auto cp-scroll">
+                  {activatePreview.systemPrompt?.trim()
+                    ? activatePreview.systemPrompt
+                    : isEs
+                      ? '(Sin instrucciones personalizadas)'
+                      : '(No custom instructions)'}
+                </pre>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-4 py-3 bg-black/70 border-t border-stone-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActivatePreview(null)}
+                className="px-3 py-1.5 bg-black border border-stone-700 text-stone-300 hover:text-white cursor-pointer"
+              >
+                {isEs ? 'Cancelar' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = activatePreview.id
+                  setActivatePreview(null)
+                  void handleActivate(id)
+                }}
+                className="cp-btn px-4 py-1.5 text-[12px]"
+              >
+                {isEs ? 'Confirmar y Activar' : 'Confirm & Activate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

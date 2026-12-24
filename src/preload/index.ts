@@ -16,6 +16,7 @@ import type { GpuBudget, QwenTtsSize, TtsProviderId } from '../shared/gpu-budget
 import type { BugReportResult, LogLine } from '../shared/logs'
 import type { BackupResult, ModInstallResult } from '../shared/backup'
 import type { PhoneLinkStatus } from '../shared/phone-link-status'
+import type { ToolConfirmationRequest, ToolSecuritySettings } from '../shared/tool-security'
 import {
   IPC_CHANNELS,
   CompanionEmotionState,
@@ -660,12 +661,41 @@ const api = {
     pickSprite: () => ipcRenderer.invoke(IPC_CHANNELS.MODS_PICK_SPRITE),
     export: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.MODS_EXPORT, id),
     import: () => ipcRenderer.invoke(IPC_CHANNELS.MODS_IMPORT),
+    inspectImport: () => ipcRenderer.invoke(IPC_CHANNELS.MODS_INSPECT_IMPORT),
+    confirmImport: (stagingToken: string, activate = true) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MODS_CONFIRM_IMPORT, { stagingToken, activate }),
+    cancelImport: (stagingToken: string) => ipcRenderer.invoke(IPC_CHANNELS.MODS_CANCEL_IMPORT, stagingToken),
+    setPermissions: (id: string, allowSystemTools: boolean) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MODS_SET_PERMISSIONS, { id, allowSystemTools }),
     captureVoice: () => ipcRenderer.invoke(IPC_CHANNELS.MODS_CAPTURE_VOICE),
     onChanged: (callback: (state: any) => void): (() => void) => {
       const sub = (_e: IpcRendererEvent, state: any): void => callback(state)
       ipcRenderer.on(IPC_CHANNELS.MODS_CHANGED, sub)
       return (): void => {
         ipcRenderer.removeListener(IPC_CHANNELS.MODS_CHANGED, sub)
+      }
+    }
+  },
+  security: {
+    getSettings: (): Promise<ToolSecuritySettings> => ipcRenderer.invoke(IPC_CHANNELS.SECURITY_GET_SETTINGS),
+    setAutoApproveWithoutMod: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECURITY_SET_AUTO_APPROVE, enabled),
+    getPendingToolConfirm: (): Promise<ToolConfirmationRequest | null> =>
+      ipcRenderer.invoke(IPC_CHANNELS.TOOL_CONFIRM_GET_PENDING),
+    respondToolConfirm: (requestId: string, approved: boolean): Promise<boolean> =>
+      ipcRenderer.invoke(IPC_CHANNELS.TOOL_CONFIRM_RESPONSE, { requestId, approved }),
+    onToolConfirmRequest: (callback: (req: ToolConfirmationRequest) => void): (() => void) => {
+      const sub = (_e: IpcRendererEvent, req: ToolConfirmationRequest): void => callback(req)
+      ipcRenderer.on(IPC_CHANNELS.TOOL_CONFIRM_REQUEST, sub)
+      return (): void => {
+        ipcRenderer.removeListener(IPC_CHANNELS.TOOL_CONFIRM_REQUEST, sub)
+      }
+    },
+    onToolConfirmCleared: (callback: (payload: { requestId: string }) => void): (() => void) => {
+      const sub = (_e: IpcRendererEvent, payload: { requestId: string }): void => callback(payload)
+      ipcRenderer.on(IPC_CHANNELS.TOOL_CONFIRM_CLEARED, sub)
+      return (): void => {
+        ipcRenderer.removeListener(IPC_CHANNELS.TOOL_CONFIRM_CLEARED, sub)
       }
     }
   }
