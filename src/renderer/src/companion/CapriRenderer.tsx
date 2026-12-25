@@ -278,7 +278,6 @@ export const CapriRenderer: React.FC<CapriRendererProps> = ({
       (effectiveState === 'idle_front' ? modSprites.idle : undefined) ||
       modSprites.standing ||
       modSprites.idle ||
-      Object.values(modSprites)[0] ||
       null
     )
   }, [modSprites, modSpriteSlot, effectiveState])
