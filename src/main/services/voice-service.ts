@@ -390,7 +390,7 @@ export class VoiceService {
                 if (fs.existsSync(req.tempIn)) fs.unlinkSync(req.tempIn)
               } catch {}
               req.resolve(parsed)
-            } else if (this.pendingRequests.size === 1) {
+            } else if (!parsed.id && this.pendingRequests.size === 1) {
               const entry = this.pendingRequests.entries().next().value
               if (entry) {
                 const [singleId, req] = entry

@@ -961,8 +961,9 @@ export class SetupService {
 
     const envDir = pythonEnvDir()
     const envPython = venvPython()
-    // Debian and Ubuntu leave a half-built environment with no pip when python3-venv is missing
-    const envUsable = async () => fs.existsSync(envPython) && (isWindows || (await quick(envPython, ['-m', 'pip', '--version'], 20000)).ok)
+    // Debian and Ubuntu leave a half-built environment with no pip when python3-venv is missing,
+    // and so does any setup interrupted right after Python was copied
+    const envUsable = async () => fs.existsSync(envPython) && (await quick(envPython, ['-m', 'pip', '--version'], 60000)).ok
     // exFAT and FAT32 disks have no symbolic links, and venv makes some: there it builds with copies
     let usedCopies = false
     const createEnv = async (forceCopies = false) => {

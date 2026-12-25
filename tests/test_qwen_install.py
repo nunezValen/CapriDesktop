@@ -153,7 +153,12 @@ class LegacyCacheTests(Sandbox):
                 f.write(b'w' * 100)
         else:
             open(os.path.join(repo_dir, 'blobs', 'deadbeef.incomplete'), 'wb').close()
+            self.leave_pending_mark()
         return snap
+
+    def leave_pending_mark(self):
+        with open(os.path.join(voice.qwen_repo_dir(REPO), voice.QWEN_PENDING_MARK), 'w') as f:
+            f.write('downloading')
 
     def hub_returning(self, snap):
         return types.SimpleNamespace(snapshot_download=lambda *a, **k: snap, __version__='0.34.0')
@@ -179,6 +184,40 @@ class LegacyCacheTests(Sandbox):
             voice.prepare_qwen('custom', '0.6B')
         self.assertFalse(os.path.exists(os.path.join(voice.qwen_repo_dir(REPO), 'blobs')))
         self.assertTrue(os.path.isdir(voice.qwen_local_dir(REPO)))
+
+    def test_a_revision_another_app_pinned_is_not_deleted(self):
+        # No refs/main: the offline lookup finds nothing, so Capri downloads its own copy
+        snap = self.make_legacy_snapshot()
+        for half_done in (False, True):
+            with self.subTest(half_done=half_done):
+                if half_done:
+                    self.leave_pending_mark()
+                    os.remove(os.path.join(voice.qwen_local_dir(REPO), voice.QWEN_MANIFEST))
+                with patch.dict(sys.modules, huggingface_hub=fake_hub()), patch('sys.stdout', io.StringIO()):
+                    voice.prepare_qwen('custom', '0.6B')
+                self.assertTrue(os.path.exists(os.path.join(snap, 'model.safetensors')))
+                self.assertEqual(voice.qwen_resolve(REPO), (voice.qwen_local_dir(REPO), ''))
+
+    def test_leftovers_next_to_another_revision_stay(self):
+        self.make_legacy_snapshot(complete=False)
+        other = os.path.join(voice.qwen_repo_dir(REPO), 'snapshots', 'def456')
+        os.makedirs(other)
+        with patch.dict(sys.modules, huggingface_hub=fake_hub()), patch('sys.stdout', io.StringIO()):
+            voice.prepare_qwen('custom', '0.6B')
+        self.assertTrue(os.path.isdir(other))
+
+    def test_the_speech_tokenizer_alone_is_not_a_complete_model(self):
+        snap = self.make_legacy_snapshot()
+        os.makedirs(os.path.join(snap, 'speech_tokenizer'))
+        os.replace(os.path.join(snap, 'model.safetensors'), os.path.join(snap, 'speech_tokenizer', 'model.safetensors'))
+        with patch.dict(sys.modules, huggingface_hub=self.hub_returning(snap)):
+            self.assertEqual(voice.qwen_resolve(REPO), ('', 'no model weights'))
+
+    def test_an_interrupted_old_download_is_not_taken_as_installed(self):
+        snap = self.make_legacy_snapshot()
+        self.leave_pending_mark()
+        with patch.dict(sys.modules, huggingface_hub=self.hub_returning(snap)):
+            self.assertEqual(voice.qwen_resolve(REPO), ('', 'download unfinished'))
 
 
 class WhisperTests(Sandbox):

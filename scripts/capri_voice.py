@@ -1238,7 +1238,8 @@ def qwen_files_problem(folder: str) -> str:
         for name in files:
             if not os.path.exists(os.path.join(root, name)):  # a link whose file never arrived
                 return f"{name} is missing"
-            if name.endswith((".safetensors", ".bin")):
+            # Those of a subfolder (speech_tokenizer) are not the model's own
+            if root == folder and name.endswith((".safetensors", ".bin")):
                 weights += 1
     if not os.path.exists(os.path.join(folder, "config.json")):
         return "config.json is missing"
@@ -1319,6 +1320,9 @@ def qwen_resolve(repo: str):
     local_reason = qwen_local_problem(local)
     if not local_reason:
         return local, ""
+    # An unfinished download marker from either layout
+    if os.path.exists(os.path.join(qwen_repo_dir(repo), QWEN_PENDING_MARK)):
+        return "", "download unfinished"
     reason = local_reason
     try:
         from huggingface_hub import snapshot_download
@@ -1329,9 +1333,6 @@ def qwen_resolve(repo: str):
         reason = legacy
     except Exception:
         pass
-    # An unfinished download marker from either layout
-    if os.path.exists(os.path.join(qwen_repo_dir(repo), QWEN_PENDING_MARK)):
-        reason = "download unfinished"
     return "", reason
 
 
@@ -1591,9 +1592,14 @@ def materialize_symlinks(folder: str) -> int:
 
 
 def remove_legacy_cache(repo: str) -> None:
-    """After a good symlink-free download, the unusable leftovers of an older, half-done one go."""
+    """After a good symlink-free download, the unusable leftovers of an older, half-done one go.
+    Other apps share this cache: a usable copy, or any other revision, is not ours to delete."""
     import shutil
     repo_dir = qwen_repo_dir(repo)
+    snapshots = os.path.join(repo_dir, "snapshots")
+    revisions = os.listdir(snapshots) if os.path.isdir(snapshots) else []
+    if len(revisions) > 1 or any(not qwen_files_problem(os.path.join(snapshots, r)) for r in revisions):
+        return
     for name in ("blobs", "snapshots", "refs", ".no_exist"):
         shutil.rmtree(os.path.join(repo_dir, name), ignore_errors=True)
 
@@ -1618,12 +1624,14 @@ def prepare_qwen(mode: str, size: str):
     repo_dir = qwen_repo_dir(repo)
     os.makedirs(repo_dir, exist_ok=True)
     pending = os.path.join(repo_dir, QWEN_PENDING_MARK)
+    ours_half_done = os.path.exists(pending)
     with open(pending, "w", encoding="utf-8") as f:
         f.write("downloading")
     folder = qwen_local_dir(repo)
     print(f"Downloading {repo} as plain files (no symbolic links) into {folder}", flush=True)
     listing = download_plain(repo, folder)
-    remove_legacy_cache(repo)
+    if ours_half_done:
+        remove_legacy_cache(repo)
     os.remove(pending)
     print(json.dumps({"ready": True, "mode": mode, "size": size, "path": folder, "files": len(listing)}), flush=True)
 

@@ -26,6 +26,7 @@
     "test:ollama-chat": "node --test scripts/test-ollama-chat.mjs",
     "test:mod-installer": "node --test scripts/test-mod-installer.mjs",
     "test:release-lookup": "node --test scripts/test-release-lookup.mjs",
+    "test:stt-late-answer": "node --test scripts/test-stt-late-answer.mjs",
     "test:gpu-budget": "node --test scripts/test-gpu-budget.mjs",
     "test:character-mod": "node --test scripts/test-character-mod.mjs",
     "test:security": "node --test scripts/test-tool-security.mjs",
