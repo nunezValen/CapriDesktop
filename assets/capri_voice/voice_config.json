@@ -7,7 +7,7 @@
   "synth_preset": "cyber_android",
   "elevenlabs": {
     "api_key": "",
-    "voice_id": "21m00Tcm4TlvDq8ikWAM",
+    "voice_id": "",
     "model_id": "eleven_multilingual_v2",
     "stability": 0.5,
     "similarity_boost": 0.75

@@ -1,3 +1,4 @@
+import type { ElevenLabsVoicesResult } from '../main/services/elevenlabs-voices'
 import type { ScreenCommentStatus } from '../shared/mac-types'
 import type { DesktopPreferences } from '../shared/mac-types'
 import type { PlacementCommand } from '../shared/placement'
@@ -266,6 +267,7 @@ export interface IElectronAPI {
     designReference: (text: string, description: string, lang?: string) => Promise<{ success: boolean; path?: string; error?: string }>
     getConfig: () => Promise<any>
     setConfig: (config: any) => Promise<{ success: boolean; config?: any; error?: string }>
+    listElevenLabsVoices: (apiKey: string) => Promise<ElevenLabsVoicesResult>
     onToggleRecording: (callback: () => void) => () => void
     setRecordingState: (active: boolean) => void
     onCancelRecording: (callback: () => void) => () => void

@@ -29,6 +29,7 @@
     "test:gpu-budget": "node --test scripts/test-gpu-budget.mjs",
     "test:character-mod": "node --test scripts/test-character-mod.mjs",
     "test:security": "node --test scripts/test-tool-security.mjs",
+    "test:elevenlabs": "node --test scripts/test-elevenlabs-voices.mjs && python3 -m unittest discover -s tests -p test_elevenlabs.py",
     "start": "electron-vite preview",
     "dev": "electron-vite dev",
     "build": "electron-vite build",

@@ -8,6 +8,7 @@ import { QwenTtsPanel } from './QwenTtsPanel'
 import { DEFAULT_QWEN_CONFIG, effectiveQwenSize, normalizeQwenConfig, type QwenTtsConfig } from '../../../shared/qwen-tts'
 import { voiceVolume } from '../utils/soundSettings'
 import { useT } from '../utils/useUiLang'
+import type { ElevenLabsVoicesResult } from '../../../main/services/elevenlabs-voices'
 import {
   X,
   Volume2,
@@ -72,15 +73,6 @@ const EDGE_VOICES_ES = [
   { id: 'es-US-PalomaNeural', label: 'Paloma (US Spanish - Dinámica)' }
 ]
 
-const ELEVENLABS_POPULAR_VOICES = [
-  { id: '21m00Tcm4TlvDq8ikWAM', label: 'Rachel (Calm, young female)' },
-  { id: 'AZnzlk1XvdvUeBnXmlld', label: 'Domi (Strong, confident female)' },
-  { id: 'EXAVITQu4vr4xnSDxMaL', label: 'Bella (Sweet, expressive female)' },
-  { id: 'MF3mGyEYCl7XYWbV9V6O', label: 'Elli (Youthful, playful female)' },
-  { id: 'XB0fDUnXU5powFXDhCwa', label: 'Charlotte (Seductive, soft female)' },
-  { id: 'Xb7hH8MSUJpSbSDYk0k2', label: 'Alice (Clear, confident female)' }
-]
-
 interface VoiceSettingsModalProps {
   isOpen: boolean
   onClose: () => void
@@ -102,11 +94,14 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
 
   // ElevenLabs State
   const [elApiKey, setElApiKey] = useState('')
-  const [elVoiceId, setElVoiceId] = useState('21m00Tcm4TlvDq8ikWAM')
+  const [elVoiceId, setElVoiceId] = useState('')
   const [elModelId, setElModelId] = useState('eleven_multilingual_v2')
   const [elStability, setElStability] = useState(0.5)
   const [elSimilarity, setElSimilarity] = useState(0.75)
   const [showElKey, setShowElKey] = useState(false)
+  const [elVoices, setElVoices] = useState<ElevenLabsVoicesResult | null>(null)
+  const [loadingElVoices, setLoadingElVoices] = useState(false)
+  const elVoicesRequest = useRef(0)
 
   // Fish Audio State
   const [fishApiKey, setFishApiKey] = useState('')
@@ -125,6 +120,24 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
 
   const activeAudioRef = useRef<HTMLAudioElement | null>(null)
+
+  const loadElVoices = async (apiKey: string) => {
+    const request = ++elVoicesRequest.current
+    setLoadingElVoices(true)
+    const result = await window.api.voice
+      .listElevenLabsVoices(apiKey)
+      .catch((err: any): ElevenLabsVoicesResult => ({ success: false, error: err?.message || String(err) }))
+    if (request !== elVoicesRequest.current) return
+    setElVoices(result)
+    setLoadingElVoices(false)
+  }
+
+  const changeElApiKey = (apiKey: string) => {
+    elVoicesRequest.current++
+    setElApiKey(apiKey)
+    setElVoices(null)
+    setLoadingElVoices(false)
+  }
 
   // Load configuration on mount or open
   useEffect(() => {
@@ -148,8 +161,9 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
         setSynthPreset(cfg.synth_preset || 'none')
 
         if (cfg.elevenlabs) {
-          setElApiKey(cfg.elevenlabs.api_key || '')
-          setElVoiceId(cfg.elevenlabs.voice_id || '21m00Tcm4TlvDq8ikWAM')
+          changeElApiKey(cfg.elevenlabs.api_key || '')
+          if (cfg.provider === 'elevenlabs' && cfg.elevenlabs.api_key) void loadElVoices(cfg.elevenlabs.api_key)
+          setElVoiceId(cfg.elevenlabs.voice_id || '')
           setElModelId(cfg.elevenlabs.model_id || 'eleven_multilingual_v2')
           setElStability(cfg.elevenlabs.stability ?? 0.5)
           setElSimilarity(cfg.elevenlabs.similarity_boost ?? 0.75)
@@ -186,7 +200,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
       synth_preset: synthPreset,
       elevenlabs: {
         api_key: elApiKey.trim(),
-        voice_id: elVoiceId.trim() || '21m00Tcm4TlvDq8ikWAM',
+        voice_id: elVoiceId.trim(),
         model_id: elModelId,
         stability: elStability,
         similarity_boost: elSimilarity
@@ -226,6 +240,11 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
       activeAudioRef.current.pause()
       activeAudioRef.current = null
       setIsPlayingAudio(false)
+      return
+    }
+
+    if (provider === 'elevenlabs' && !elVoiceId.trim()) {
+      setStatusMessage(t('vs_noVoiceId'))
       return
     }
 
@@ -349,7 +368,10 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
               {/* ElevenLabs Tab */}
               <button
                 type="button"
-                onClick={() => setProvider('elevenlabs')}
+                onClick={() => {
+                  setProvider('elevenlabs')
+                  if (!elVoices && !loadingElVoices && elApiKey.trim()) void loadElVoices(elApiKey)
+                }}
                 className={`p-3 rounded-none border flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
                   provider === 'elevenlabs'
                     ? 'bg-cp-500/15 border-cp-500 text-white'
@@ -499,7 +521,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
                     type={showElKey ? 'text' : 'password'}
                     placeholder="xi-api-key..."
                     value={elApiKey}
-                    onChange={(e) => setElApiKey(e.target.value)}
+                    onChange={(e) => changeElApiKey(e.target.value)}
                     className="w-full bg-[#1f0e0e] border border-cp-500/40 rounded-none px-3 py-2 pr-10 text-white outline-none focus:border-cp-500 placeholder:text-stone-600"
                   />
                   <button
@@ -514,19 +536,33 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
 
               {/* Voice ID Selection & Input */}
               <div>
-                <label className="text-stone-300 block mb-1 font-semibold">{t('vs_voiceId')}</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-stone-300 font-semibold">{t('vs_voiceId')}</label>
+                  <button
+                    type="button"
+                    onClick={() => void loadElVoices(elApiKey)}
+                    disabled={!elApiKey.trim() || loadingElVoices}
+                    className="text-[12px] text-cp-400 hover:text-cp-300 flex items-center gap-1 underline disabled:opacity-40 disabled:no-underline"
+                  >
+                    <RefreshCw size={11} className={loadingElVoices ? 'animate-spin' : ''} />
+                    <span>{t('vs_loadVoices')}</span>
+                  </button>
+                </div>
                 <div className="space-y-1.5">
                   <select
                     value={elVoiceId}
                     onChange={(e) => setElVoiceId(e.target.value)}
                     className="w-full bg-[#1f0e0e] border border-cp-500/40 rounded-none px-3 py-2 text-white outline-none focus:border-cp-500"
                   >
-                    {ELEVENLABS_POPULAR_VOICES.map((v) => (
+                    <option value="">{t('vs_chooseVoice')}</option>
+                    {elVoices?.voices?.map((v) => (
                       <option key={v.id} value={v.id}>
-                        {v.label} ({v.id})
+                        {v.name} ({v.id})
                       </option>
                     ))}
-                    <option value={elVoiceId}>{t('vs_customId')}: {elVoiceId}</option>
+                    {elVoiceId && !elVoices?.voices?.some((v) => v.id === elVoiceId) && (
+                      <option value={elVoiceId}>{t('vs_customId')}: {elVoiceId}</option>
+                    )}
                   </select>
 
                   <input
@@ -536,6 +572,12 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({ isOpen, 
                     onChange={(e) => setElVoiceId(e.target.value)}
                     className="w-full bg-[#1f0e0e]/60 border border-stone-800 rounded-none px-3 py-1.5 text-stone-300 outline-none focus:border-cp-500 text-[13px]"
                   />
+
+                  {elVoices && !elVoices.success && (
+                    <p className="text-[12px] text-amber-300">
+                      {elVoices.denied ? t('vs_voicesDenied') : t('vs_voicesError', { error: elVoices.error || '' })}
+                    </p>
+                  )}
                 </div>
               </div>
 

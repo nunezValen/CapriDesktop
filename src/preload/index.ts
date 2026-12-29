@@ -1,3 +1,4 @@
+import type { ElevenLabsVoicesResult } from '../main/services/elevenlabs-voices'
 import type { ScreenCommentStatus } from '../shared/mac-types'
 import type { DesktopPreferences } from '../shared/mac-types'
 import type { PlacementCommand } from '../shared/placement'
@@ -504,6 +505,9 @@ const api = {
 
     setConfig: (config: any): Promise<{ success: boolean; config?: any; error?: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.VOICE_SET_CONFIG, config),
+
+    listElevenLabsVoices: (apiKey: string): Promise<ElevenLabsVoicesResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.VOICE_LIST_ELEVENLABS, apiKey),
 
     onToggleAlwaysListening: (callback: () => void): (() => void) => {
       const sub = (): void => callback()
