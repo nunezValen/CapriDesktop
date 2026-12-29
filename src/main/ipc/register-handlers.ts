@@ -19,6 +19,7 @@ import { agentManager } from '../agents/agent-manager'
 import { terminalManager } from '../terminal/terminal-manager'
 import { roamingManager } from '../roaming/roaming-manager'
 import { voiceService, needsSpokenTranslator } from '../services/voice-service'
+import { listElevenLabsVoices } from '../services/elevenlabs-voices'
 import { modService, type SaveModInput } from '../services/mod-service'
 import { toolSecurity } from '../services/tool-security'
 import { securityStore } from '../services/security-store'
@@ -857,6 +858,8 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.VOICE_SET_CONFIG, async (_event, config: any) => {
     return voiceService.setConfig(config)
   })
+
+  ipcMain.handle(IPC_CHANNELS.VOICE_LIST_ELEVENLABS, (_event, apiKey: string) => listElevenLabsVoices(String(apiKey || '')))
 
   // Media Controls (Spotify)
   ipcMain.handle(

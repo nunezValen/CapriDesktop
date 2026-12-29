@@ -127,6 +127,25 @@ export class VoiceService {
     const text = es
       ? `[worried] ${provider} rechazó tu clave, así que te hablo con la voz de Edge. Revisala en Configuración > TTS, choomba.`
       : `[worried] ${provider} refused your key, so I'm talking with the Edge voice. Check it in Settings > TTS, choomba.`
+    this.sayAfterFailedLine(text)
+  }
+
+  private configVersion = 0
+
+  private missingVoiceSaid = false
+  private warnIfVoiceMissing(output: string): void {
+    if (this.missingVoiceSaid || !output.includes('[ElevenLabs] voice_not_found')) return
+    this.missingVoiceSaid = true
+    console.warn('[VoiceService] The chosen ElevenLabs voice no longer exists: using the Edge voice until another one is picked')
+    const es = consciousnessService.getPreferredLanguage() === 'es'
+    this.sayAfterFailedLine(
+      es
+        ? '[worried] Mi voz de ElevenLabs ya no existe, así que te hablo con la de Edge. Elegí otra en Configuración > TTS, choomba.'
+        : "[worried] My ElevenLabs voice no longer exists, so I'm talking with the Edge one. Pick another in Settings > TTS, choomba."
+    )
+  }
+
+  private sayAfterFailedLine(text: string): void {
     // After the line that just failed has been said
     setTimeout(() => {
       try {
@@ -747,6 +766,7 @@ export class VoiceService {
     if (opts.fresh) ttsArgs.push('--no-cache')
 
     const ttsStartedAt = Date.now()
+    const configVersion = this.configVersion
     try {
       const viaWorker = this.isQwenActive() || !!opts.qwenPreview
       return await new Promise<SynthesizeResult>((resolve) => {
@@ -792,7 +812,8 @@ export class VoiceService {
               if (isFallback) {
                 console.warn(`[VoiceService] Provider failed, Edge-TTS fallback used (not cached): "${cleanText}"`)
                 this.warnIfKeyRejected(`${stdout}\n${stderr}`)
-              } else if (!opts.fresh) {
+                this.warnIfVoiceMissing(stderr)
+              } else if (!opts.fresh && configVersion === this.configVersion) {
                 // Store in fast memory cache (limit to 400 phrases)
                 if (this.audioCache.size >= 400) {
                   const firstKey = this.audioCache.keys().next().value
@@ -1057,6 +1078,7 @@ export class VoiceService {
       } else {
         fs.writeFileSync(p, JSON.stringify(config, null, 2), 'utf-8')
       }
+      this.configVersion++
       this.audioCache.clear()
       // Free the GPU when Qwen is not used and load the model when it is
       if (this.isQwenActive()) this.warmQwen()

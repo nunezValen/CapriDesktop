@@ -216,6 +216,7 @@ export const IPC_CHANNELS = {
   VOICE_CANCEL_RECORDING: 'voice:cancel-recording',
   VOICE_GET_CONFIG: 'voice:get-config',
   VOICE_SET_CONFIG: 'voice:set-config',
+  VOICE_LIST_ELEVENLABS: 'voice:list-elevenlabs',
 
   // Media Controls (Spotify)
   MEDIA_CONTROL: 'media:control',

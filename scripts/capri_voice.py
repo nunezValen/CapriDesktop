@@ -388,7 +388,10 @@ def synthesize_elevenlabs(text: str, out_path: str, el_cfg: dict, synth_preset: 
         sys.stderr.write("[ElevenLabs] Error: Missing API Key\n")
         return False
 
-    voice_id = el_cfg.get("voice_id", "21m00Tcm4TlvDq8ikWAM").strip() or "21m00Tcm4TlvDq8ikWAM"
+    voice_id = el_cfg.get("voice_id", "").strip()
+    if not voice_id:
+        sys.stderr.write("[ElevenLabs] Error: No voice selected\n")
+        return False
     model_id = el_cfg.get("model_id", "eleven_multilingual_v2").strip() or "eleven_multilingual_v2"
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
 
@@ -420,6 +423,14 @@ def synthesize_elevenlabs(text: str, out_path: str, el_cfg: dict, synth_preset: 
         return os.path.exists(out_path) and os.path.getsize(out_path) > 500
     except Exception as e:
         sys.stderr.write(f"[ElevenLabs] Request failed: {e}\n")
+        # A 404 can also mean an unknown model, so the reason is read from the answer
+        if isinstance(e, urllib.error.HTTPError) and e.code == 404:
+            try:
+                detail = json.loads(e.read())["detail"]
+                if "voice_not_found" in (detail.get("code"), detail.get("status")):
+                    sys.stderr.write("[ElevenLabs] voice_not_found\n")
+            except Exception:
+                pass
         return False
 
 # Capri's voice on Fish Audio, used when no other voice model is set
@@ -805,6 +816,9 @@ async def synthesize_speech(text: str, out_path: str, lang_override: str = None,
             if provider in ("fish-audio", "fish_audio", "fishaudio"):
                 fcfg = cfg.get("fish_audio", {}) or {}
                 fish_id = f"{fcfg.get('reference_id', '')}|{fcfg.get('model', '')}"
+            if provider == "elevenlabs":
+                ecfg = cfg.get("elevenlabs", {}) or {}
+                fish_id = f"{ecfg.get('voice_id', '')}|{ecfg.get('model_id', '')}"
             if provider in QWEN_PROVIDERS:
                 fish_id = qwen_cache_id(cfg.get("qwen3_tts", {}) or {}, lang_override or "")
             raw_key = f"{provider}|{cleaned.lower()}|{voice}|{pitch}|{rate}|{synth_preset}|{fish_id}"
